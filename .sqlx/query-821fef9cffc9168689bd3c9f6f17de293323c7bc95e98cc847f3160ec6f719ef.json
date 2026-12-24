@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT received FROM prints WHERE id = ? AND user_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "received",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "prints",
+            "name": "received"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "821fef9cffc9168689bd3c9f6f17de293323c7bc95e98cc847f3160ec6f719ef"
+}

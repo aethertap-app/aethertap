@@ -1,0 +1,52 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT u.username, u.look,\n                  u.role_id = 1 AS \"is_admin: bool\",\n                  (u.id = 1 AND u.name_confirmed = 0) AS \"must_choose_name: bool\"\n           FROM users u\n           WHERE u.id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "username",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "username"
+          }
+        }
+      },
+      {
+        "name": "look",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "look"
+          }
+        }
+      },
+      {
+        "name": "is_admin: bool",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "must_choose_name: bool",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "2ead1bddcef6dcae59713ebbab6a6f8e60e3f12b82a2df0e892a00c96b604579"
+}

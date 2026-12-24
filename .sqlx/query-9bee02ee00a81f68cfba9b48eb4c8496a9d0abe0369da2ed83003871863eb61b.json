@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO live_game_users (live_game, user) VALUES (?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "9bee02ee00a81f68cfba9b48eb4c8496a9d0abe0369da2ed83003871863eb61b"
+}

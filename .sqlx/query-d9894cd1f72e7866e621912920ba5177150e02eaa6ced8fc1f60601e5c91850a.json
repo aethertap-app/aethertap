@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT card, copies FROM exported_cards WHERE user_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "card",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "exported_cards",
+            "name": "card"
+          }
+        }
+      },
+      {
+        "name": "copies",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "exported_cards",
+            "name": "copies"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "d9894cd1f72e7866e621912920ba5177150e02eaa6ced8fc1f60601e5c91850a"
+}

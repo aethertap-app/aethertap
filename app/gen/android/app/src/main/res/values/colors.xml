@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- What the app shows before it has a server, and when one it had never answered: the light
+         look. The dark one is in values-night. -->
+    <color name="ground">#F1EDF6</color>
+    <!-- The stars and dots of the app icon, which stands on the ground. -->
+    <color name="mark_stars">#1B0C1D</color>
+</resources>

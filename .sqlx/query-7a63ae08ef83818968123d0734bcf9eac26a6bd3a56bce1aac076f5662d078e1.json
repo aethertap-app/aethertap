@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT host FROM live_games WHERE device_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "host",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "live_games",
+            "name": "host"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7a63ae08ef83818968123d0734bcf9eac26a6bd3a56bce1aac076f5662d078e1"
+}

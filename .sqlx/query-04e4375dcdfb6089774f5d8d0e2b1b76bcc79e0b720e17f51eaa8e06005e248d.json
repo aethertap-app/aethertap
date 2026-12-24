@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE users SET password_hash = ?, must_change = 0, name_confirmed = 1,\n                         username = COALESCE(?, username)\n                  WHERE id = ? AND must_change = 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "04e4375dcdfb6089774f5d8d0e2b1b76bcc79e0b720e17f51eaa8e06005e248d"
+}

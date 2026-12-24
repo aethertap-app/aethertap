@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO game_seats (game, seat, user, name, deck, deck_name,\n                                               commanders, life, poison, out, out_by, counters,\n                                               time_ms, unclaimed, answer)\n                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 15
+    },
+    "nullable": []
+  },
+  "hash": "f8984a916d24f778b4aecfbac27ac73534eded0179c1f05890dda2d9c3822656"
+}

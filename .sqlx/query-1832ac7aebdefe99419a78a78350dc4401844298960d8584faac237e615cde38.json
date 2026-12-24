@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", name, deck_id, queued_at AS \"queued_at!: i64\",\n                  (SELECT username FROM users WHERE id = prints.sent_by) AS \"from?: String\"\n           FROM prints WHERE user_id = ? AND queued_at IS NOT NULL ORDER BY queued_at, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "prints",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "prints",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "deck_id",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "prints",
+            "name": "deck_id"
+          }
+        }
+      },
+      {
+        "name": "queued_at!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "prints",
+            "name": "queued_at"
+          }
+        }
+      },
+      {
+        "name": "from?: String",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "username"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "1832ac7aebdefe99419a78a78350dc4401844298960d8584faac237e615cde38"
+}

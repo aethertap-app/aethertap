@@ -1,0 +1,57 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT lg.host AS \"host!\", lg.state AS state, lg.updated_at AS \"updated_at!\",\n                  EXISTS (SELECT 1 FROM live_game_users lgu\n                          WHERE lgu.live_game = lg.id AND lgu.user = ?) AS \"seated!: bool\"\n           FROM live_games lg WHERE lg.device_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "host!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "live_games",
+            "name": "host"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "live_games",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "updated_at!",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "live_games",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "seated!: bool",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "bedf19f2b9b19e0156269abe3f0f69ff2ecd257a398f213f63c35558c045fca3"
+}

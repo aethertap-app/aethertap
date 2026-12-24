@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT pmc.card, SUM(pmc.copies) AS \"copies!: i64\"\n           FROM print_marks pm JOIN print_mark_cards pmc ON pmc.mark_id = pm.id\n           WHERE pm.user_id = ? GROUP BY pmc.card",
+  "describe": {
+    "columns": [
+      {
+        "name": "card",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "print_mark_cards",
+            "name": "card"
+          }
+        }
+      },
+      {
+        "name": "copies!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "cd02238fa3711c0465ccd1a3ca7e8aab2ac261cc025db88eec6e44b38ce6a1c3"
+}

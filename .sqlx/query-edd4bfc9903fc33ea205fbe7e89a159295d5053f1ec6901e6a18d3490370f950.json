@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO passkeys (user_id, name, rp_id, credential, created_at, last_used_at)\n           VALUES (?, 'key', 'aethertap.example', '{}', 1, NULL) RETURNING id AS \"id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "passkeys",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "edd4bfc9903fc33ea205fbe7e89a159295d5053f1ec6901e6a18d3490370f950"
+}

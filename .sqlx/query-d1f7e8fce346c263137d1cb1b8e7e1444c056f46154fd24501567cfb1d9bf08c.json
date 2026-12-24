@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE feeds SET enabled = ?, tried_at = CASE WHEN ? = 1 THEN NULL ELSE tried_at END WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "d1f7e8fce346c263137d1cb1b8e7e1444c056f46154fd24501567cfb1d9bf08c"
+}

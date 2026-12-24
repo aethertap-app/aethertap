@@ -1,0 +1,59 @@
+[package]
+name = "aethertap"
+version = "0.0.1"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+[dependencies]
+aethertap-print = { path = "../print", features = ["openapi"] }
+argon2 = "=0.6.0"
+axum = { version = "=0.8.9", features = ["macros"] }
+base64 = "=0.22.1"
+chacha20poly1305 = "=0.11.0"
+feed-rs = "=3.1.0"
+flate2 = "=1.1.11"
+hex = "=0.4.3"
+hmac = "=0.13.0"
+htmd = "=0.7.0"
+hyper = { version = "=1.13.0", features = ["http1", "server"] }
+hyper-util = { version = "=0.1.21", features = ["http1", "server", "server-graceful", "service", "tokio"] }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+mime_guess = "=2.0.5"
+qrcode = { version = "=0.15.0", default-features = false, features = ["std", "svg"] }
+rand = "=0.10.4"
+reqwest = { version = "=0.13.5", default-features = false, features = ["gzip", "http2", "json", "query", "rustls", "stream"] }
+rust-embed = "=8.14.0"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+sha1 = "=0.11.0"
+sha2 = "=0.11.2"
+sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
+thiserror = "=2.0.21"
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "sync", "time"] }
+tokio-util = { version = "=0.7.20", features = ["io"] }
+tower-http = { version = "=0.6.11", features = ["timeout"] }
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "fmt"] }
+utoipa = { version = "=6.0.0", features = ["axum_extras"] }
+utoipa-axum = "=0.3.0"
+webauthn-rs = { version = "=0.6.2", features = ["conditional-ui"] }
+zxcvbn = "3.1.2"
+
+[dev-dependencies]
+http-body-util = "=0.1.5"
+tempfile = "=3.27.0"
+tower = "=0.5.3"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Aethertap is an app; its library exists only so its tests reach the code, so the lints for
+# documenting a published library do not apply.
+missing_errors_doc = "allow"
+must_use_candidate = "allow"
+# A sheet's shape is its stored JSON: the cutting flags stay plain bools and dpi_auto joins them,
+# so the sheet carries four.
+struct_excessive_bools = "allow"

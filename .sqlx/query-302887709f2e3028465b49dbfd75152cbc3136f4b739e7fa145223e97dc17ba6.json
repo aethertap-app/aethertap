@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", name, deck_id, updated_at, sheet, slots FROM prints\n           WHERE user_id = ? AND received IS NULL ORDER BY updated_at DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "prints",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "prints",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "deck_id",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "prints",
+            "name": "deck_id"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "prints",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "sheet",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "prints",
+            "name": "sheet"
+          }
+        }
+      },
+      {
+        "name": "slots",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "prints",
+            "name": "slots"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "302887709f2e3028465b49dbfd75152cbc3136f4b739e7fa145223e97dc17ba6"
+}

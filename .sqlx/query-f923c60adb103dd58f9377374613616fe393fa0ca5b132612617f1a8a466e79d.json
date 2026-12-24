@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.name AS \"name!\", c.data AS \"data!\"\n           FROM cards c\n           WHERE c.name IN (SELECT value FROM json_each(?))\n              OR (instr(c.name, ' // ') > 0\n                  AND substr(c.name, 1, instr(c.name, ' // ') - 1)\n                      IN (SELECT value FROM json_each(?)))",
+  "describe": {
+    "columns": [
+      {
+        "name": "name!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "data!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "data"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "f923c60adb103dd58f9377374613616fe393fa0ca5b132612617f1a8a466e79d"
+}

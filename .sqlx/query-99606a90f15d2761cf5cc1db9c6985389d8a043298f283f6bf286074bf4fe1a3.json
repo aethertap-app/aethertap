@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT board FROM deck_cards WHERE id = ? AND deck_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "board",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "deck_cards",
+            "name": "board"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "99606a90f15d2761cf5cc1db9c6985389d8a043298f283f6bf286074bf4fe1a3"
+}

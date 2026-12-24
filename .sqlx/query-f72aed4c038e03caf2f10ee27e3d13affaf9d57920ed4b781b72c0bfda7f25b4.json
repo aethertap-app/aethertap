@@ -1,0 +1,124 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT d.id AS \"id!\", d.user_id AS \"user_id!\", u.username AS username,\n                  d.name, COALESCE(d.author, u.username) AS author, d.format, d.updated_at,\n                  COALESCE((SELECT SUM(quantity) FROM deck_cards WHERE deck_id = d.id AND board IN ('commander', 'main', 'side')), 0) AS \"cards!\",\n                  (SELECT c.data FROM deck_cards dc JOIN cards c ON c.scryfall_id = dc.scryfall_id\n                   WHERE dc.deck_id = d.id AND dc.board IN ('commander', 'main')\n                   ORDER BY dc.board = 'main', dc.position LIMIT 1) AS cover,\n                   d.cover AS deck_cover\n           FROM decks d JOIN users u ON u.id = d.user_id\n           WHERE d.user_id = ? ORDER BY d.updated_at DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "decks",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "user_id!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "decks",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "name": "username",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "username"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "decks",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "author",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "format",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "decks",
+            "name": "format"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "decks",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "cards!",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "cover",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "data"
+          }
+        }
+      },
+      {
+        "name": "deck_cover",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "decks",
+            "name": "cover"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "f72aed4c038e03caf2f10ee27e3d13affaf9d57920ed4b781b72c0bfda7f25b4"
+}

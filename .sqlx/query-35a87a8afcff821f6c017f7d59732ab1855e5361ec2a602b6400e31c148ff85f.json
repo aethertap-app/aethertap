@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.id AS \"id!\" FROM games g\n           WHERE EXISTS (SELECT 1 FROM game_seats gs WHERE gs.game = g.id AND gs.user = ?\n                         AND gs.answer = 'waiting')\n           ORDER BY g.ended_at DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "games",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "35a87a8afcff821f6c017f7d59732ab1855e5361ec2a602b6400e31c148ff85f"
+}

@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT board, quantity FROM deck_cards WHERE id = ? AND deck_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "board",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "deck_cards",
+            "name": "board"
+          }
+        }
+      },
+      {
+        "name": "quantity",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "deck_cards",
+            "name": "quantity"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "315175048183815261c11ed40909692accdb6be3c64edc2cf8b89bd0f7379e55"
+}

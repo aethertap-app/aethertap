@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE deck_cards SET board = ?,\n                 position = (SELECT COALESCE(MAX(position), -1) + 1 FROM deck_cards WHERE deck_id = ? AND board = ?)\n             WHERE id = ? AND deck_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "8980e1b5fa98e999fd8da0bebbc158d274fe2b4281363cddbc1902a622ca1da4"
+}

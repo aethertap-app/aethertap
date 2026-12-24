@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT name_confirmed AS \"name_confirmed: bool\" FROM users WHERE id = 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "name_confirmed: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "name_confirmed"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8d573ef6992c334120350b3565e4e316c35f9f7de848a7ba44d9a1e2138076b6"
+}

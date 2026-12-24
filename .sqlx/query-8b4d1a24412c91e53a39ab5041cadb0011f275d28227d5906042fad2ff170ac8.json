@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO spoilers (card_id, first_seen) VALUES (?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "8b4d1a24412c91e53a39ab5041cadb0011f275d28227d5906042fad2ff170ac8"
+}

@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT lg.device_id AS device_id, lg.host AS \"host!\", u.username AS \"host_name!\",\n                  lg.state AS state, lg.started_at AS \"started_at!\", lg.updated_at AS \"updated_at!\"\n           FROM live_games lg JOIN users u ON u.id = lg.host\n           ORDER BY lg.updated_at DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "device_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "live_games",
+            "name": "device_id"
+          }
+        }
+      },
+      {
+        "name": "host!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "live_games",
+            "name": "host"
+          }
+        }
+      },
+      {
+        "name": "host_name!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "username"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "live_games",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "started_at!",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "live_games",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at!",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "live_games",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "cc9483b3581d06ba87680af6b7e8ea5ef490ff9256633c70e4729b6400d91e70"
+}

@@ -1,0 +1,59 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT u.id AS \"id!\", u.username,\n                  EXISTS (SELECT 1 FROM prints p WHERE p.sent_from = ?1 AND p.user_id = u.id\n                          AND p.received = 'waiting') AS \"waiting!: bool\",\n                  EXISTS (SELECT 1 FROM refused_prints r WHERE r.print_id = ?1 AND r.user_id = u.id)\n                      AS \"refused!: bool\",\n                  EXISTS (SELECT 1 FROM prints p WHERE p.sent_from = ?1 AND p.user_id = u.id\n                          AND p.received = 'accepted') AS \"accepted!: bool\"\n           FROM users u WHERE u.id <> ?2 ORDER BY u.username COLLATE NOCASE",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "username",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "username"
+          }
+        }
+      },
+      {
+        "name": "waiting!: bool",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "refused!: bool",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "accepted!: bool",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "779595c9cc2507a7a951e089a4e0dfa5b1b6e033372e3799794979096c164eea"
+}

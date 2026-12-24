@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE deck_cards SET quantity = MIN(quantity + ?, 999)\n             WHERE id = (SELECT MIN(id) FROM deck_cards WHERE deck_id = ? AND board = ? AND scryfall_id = ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "14f8ef5e69f5aed70f3cc35aafda01d0c3b02987fd1d30c85f30b79b377173e5"
+}

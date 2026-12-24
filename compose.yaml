@@ -1,0 +1,23 @@
+# Aethertap on a server. Only the data file owner, the time zone, the proxy and the port are set
+# here; everything else is set in the app.
+services:
+  aethertap:
+    build: .
+    image: aethertap
+    environment:
+      # The user the files in ./data belong to; the container gives them the folder at start.
+      PUID: "1000"
+      PGID: "1000"
+      TZ: Etc/UTC
+      # The reverse proxy's IP address, as the container sees it. With it set, requests from anywhere
+      # else are refused and the visitor's address is read from the proxy. Required on the internet.
+      AETHERTAP_PROXY: ""
+    ports:
+      - "8380:8380"
+    volumes:
+      - ./data:/data
+    cap_drop: [ALL]
+    # Used at start only, to give /data to PUID:PGID; gone once Aethertap runs.
+    cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped

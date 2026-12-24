@@ -1,0 +1,1 @@
+{"main":{"identifier":"main","description":"The one window: the app's own commands and Tauri's core.","local":true,"windows":["main"],"permissions":["core:default","bridge:default"]}}

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT closed_at FROM closed_live_games WHERE device_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "closed_at",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "closed_live_games",
+            "name": "closed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f0a25f4a476bcdba1cbab7e1262ec0e5f6281140fcdce35b0c8bc53e9abc8429"
+}

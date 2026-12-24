@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO cards (scryfall_id, oracle_id, name, data, fetched_at) VALUES (?, ?, ?, ?, ?)\n         ON CONFLICT (scryfall_id) DO UPDATE SET oracle_id = excluded.oracle_id, name = excluded.name,\n             data = excluded.data, fetched_at = excluded.fetched_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "eda5b2f9c9d93b23d91d915078463723cc331f25a5364c2f2f755ca81f300548"
+}

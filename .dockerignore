@@ -1,0 +1,9 @@
+.git
+private
+android
+target
+.dev
+data
+node_modules
+web/node_modules
+web/dist

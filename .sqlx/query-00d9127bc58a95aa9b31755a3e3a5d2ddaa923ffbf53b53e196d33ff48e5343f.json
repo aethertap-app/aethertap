@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE prints SET queued_at = COALESCE(queued_at, ?) WHERE id = ? AND user_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "00d9127bc58a95aa9b31755a3e3a5d2ddaa923ffbf53b53e196d33ff48e5343f"
+}

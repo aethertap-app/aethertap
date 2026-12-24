@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE prints SET queued_at = NULL WHERE id = ? AND user_id = ? AND queued_at IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "3b8b07f7b0588a780a81d873a1b03d0e5d622e7fad5db22c9f6422664808d685"
+}

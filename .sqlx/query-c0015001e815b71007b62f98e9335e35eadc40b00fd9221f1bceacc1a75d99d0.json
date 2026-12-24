@@ -1,0 +1,28 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) AS \"games!\",\n                  COALESCE(SUM(CASE WHEN g.winner = gs.seat THEN 1 ELSE 0 END), 0) AS \"wins!\"\n           FROM game_seats gs JOIN games g ON g.id = gs.game\n           WHERE gs.deck = ? AND gs.answer = 'accepted'",
+  "describe": {
+    "columns": [
+      {
+        "name": "games!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "wins!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "c0015001e815b71007b62f98e9335e35eadc40b00fd9221f1bceacc1a75d99d0"
+}

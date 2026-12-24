@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO print_mark_cards (mark_id, card, copies) VALUES (?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "9da57b4d797ef2d85d458d269910af4a3cf49868811fb17150c5e9a7ef18d6ea"
+}

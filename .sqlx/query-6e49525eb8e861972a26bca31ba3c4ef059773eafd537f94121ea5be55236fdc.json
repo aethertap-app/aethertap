@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE deck_cards SET scryfall_id = ? WHERE id = ? AND deck_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "6e49525eb8e861972a26bca31ba3c4ef059773eafd537f94121ea5be55236fdc"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO deck_misses (deck_id, line, reason) VALUES (?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "9682383a20ebedcd7145d9c89010629db9daaca7cf18179dce39b874dbcd3070"
+}

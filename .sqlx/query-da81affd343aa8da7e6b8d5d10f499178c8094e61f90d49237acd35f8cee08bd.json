@@ -1,0 +1,45 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT scryfall_id AS \"id!\", COALESCE(oracle_id, scryfall_id) AS \"key!: String\", data\n           FROM cards WHERE scryfall_id IN (SELECT value FROM json_each(?))",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "scryfall_id"
+          }
+        }
+      },
+      {
+        "name": "key!: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "data",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "data"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "da81affd343aa8da7e6b8d5d10f499178c8094e61f90d49237acd35f8cee08bd"
+}

@@ -1,0 +1,40 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT gs.user AS \"user!\", COUNT(*) AS \"games!\",\n                  COALESCE(SUM(CASE WHEN g.winner = gs.seat THEN 1 ELSE 0 END), 0) AS \"wins!\"\n           FROM game_seats gs JOIN games g ON g.id = gs.game\n           WHERE gs.answer = 'accepted' AND gs.user IN (SELECT value FROM json_each(?))\n           GROUP BY gs.user",
+  "describe": {
+    "columns": [
+      {
+        "name": "user!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "user"
+          }
+        }
+      },
+      {
+        "name": "games!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "wins!",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "0701c4f15c802fcaf82176cb5f258fc317d2d4a77b32eea01955ddd44438dd99"
+}

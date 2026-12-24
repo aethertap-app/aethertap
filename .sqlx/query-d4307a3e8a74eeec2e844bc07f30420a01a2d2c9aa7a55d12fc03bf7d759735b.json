@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT name, sheet, slots FROM prints WHERE id = ? AND user_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "name",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "prints",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "sheet",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "prints",
+            "name": "sheet"
+          }
+        }
+      },
+      {
+        "name": "slots",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "prints",
+            "name": "slots"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d4307a3e8a74eeec2e844bc07f30420a01a2d2c9aa7a55d12fc03bf7d759735b"
+}

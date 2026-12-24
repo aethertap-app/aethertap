@@ -1,0 +1,17 @@
+# Builds
+/target/
+/web/dist/
+node_modules/
+
+# Data, secrets and logs
+/data/
+/.dev/
+*.db
+*.db-shm
+*.db-wal
+*.jks
+*.keystore
+.env
+.env.*
+*.log
+/private/

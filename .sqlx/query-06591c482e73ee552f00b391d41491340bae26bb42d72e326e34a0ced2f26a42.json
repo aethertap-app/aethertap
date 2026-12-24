@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO live_games (device_id, host, state, started_at, updated_at, created_at)\n           VALUES (?, ?, ?, ?, ?, ?)\n           ON CONFLICT(device_id) DO UPDATE\n           SET state = excluded.state, updated_at = excluded.updated_at\n           RETURNING id AS \"id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "live_games",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "06591c482e73ee552f00b391d41491340bae26bb42d72e326e34a0ced2f26a42"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO closed_live_games (device_id, closed_at) VALUES (?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "ff7e9de96e3bb2ecdd05a4fca0b72fb6e704fe2894a8da3408baa940c1347f20"
+}

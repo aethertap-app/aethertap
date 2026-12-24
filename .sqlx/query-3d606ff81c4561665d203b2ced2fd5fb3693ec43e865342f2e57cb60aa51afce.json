@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT p.id AS \"id!\", p.sheet FROM presets p\n           WHERE p.locked = 1 OR p.user_id = ?\n           ORDER BY p.id = (SELECT last_preset_id FROM users WHERE id = ?) DESC, p.locked DESC, p.id\n           LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "presets",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "sheet",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "presets",
+            "name": "sheet"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "3d606ff81c4561665d203b2ced2fd5fb3693ec43e865342f2e57cb60aa51afce"
+}

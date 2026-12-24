@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT card_id, first_seen FROM spoilers WHERE card_id IN (SELECT value FROM json_each(?))",
+  "describe": {
+    "columns": [
+      {
+        "name": "card_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "spoilers",
+            "name": "card_id"
+          }
+        }
+      },
+      {
+        "name": "first_seen",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "spoilers",
+            "name": "first_seen"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "cae178c49e57ce9440979ccf756aaaecb033aa853ab36a763c247bc7b8179cfb"
+}

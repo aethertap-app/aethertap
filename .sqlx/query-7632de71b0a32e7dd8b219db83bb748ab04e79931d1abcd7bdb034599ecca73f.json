@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO stories (feed_id, guid, title, author, url, published_at, body, excerpt, picture, full, satire)\n           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n           ON CONFLICT (feed_id, guid) DO UPDATE SET\n             title = excluded.title, author = excluded.author, url = excluded.url,\n             published_at = CASE WHEN ? = 1 THEN stories.published_at ELSE excluded.published_at END,\n             body = excluded.body, excerpt = excluded.excerpt,\n             picture = excluded.picture, full = excluded.full, satire = excluded.satire\n           RETURNING id AS \"id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "stories",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 12
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7632de71b0a32e7dd8b219db83bb748ab04e79931d1abcd7bdb034599ecca73f"
+}

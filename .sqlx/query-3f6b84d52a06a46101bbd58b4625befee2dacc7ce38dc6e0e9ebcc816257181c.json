@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM prints WHERE deck_id = ? AND user_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "3f6b84d52a06a46101bbd58b4625befee2dacc7ce38dc6e0e9ebcc816257181c"
+}

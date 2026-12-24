@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT totp_pending FROM users WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "totp_pending",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "totp_pending"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "c6e8c1517a2c8b6fa9549003b058d2a8dbd7c07a473a04bfeda3ce9109eb95d5"
+}

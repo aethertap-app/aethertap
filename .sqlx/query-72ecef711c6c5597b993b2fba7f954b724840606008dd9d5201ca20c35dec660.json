@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.data FROM deck_cards dc JOIN cards c ON c.scryfall_id = dc.scryfall_id\n           WHERE dc.deck_id = ? AND dc.board IN ('commander', 'main', 'side')\n           ORDER BY dc.board, dc.position",
+  "describe": {
+    "columns": [
+      {
+        "name": "data",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "data"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "72ecef711c6c5597b993b2fba7f954b724840606008dd9d5201ca20c35dec660"
+}

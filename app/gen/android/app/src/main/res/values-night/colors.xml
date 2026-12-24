@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The dark look; the light one is in values. -->
+    <color name="ground">#1B0C1D</color>
+    <color name="mark_stars">#ECF5FF</color>
+</resources>

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO settings (key, value) VALUES ('setup_done', 'true')\n         ON CONFLICT (key) DO UPDATE SET value = 'true'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "0fe76083ef0f05af5e5688ed1e65c3d584f4cf21e45b792f600fd466a533e0ec"
+}

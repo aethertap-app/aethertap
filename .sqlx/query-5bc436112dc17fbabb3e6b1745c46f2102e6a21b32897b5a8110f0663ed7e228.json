@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE game_seats SET answer = ?\n           WHERE user = ? AND answer = 'waiting'\n             AND game IN (SELECT value FROM json_each(?))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "5bc436112dc17fbabb3e6b1745c46f2102e6a21b32897b5a8110f0663ed7e228"
+}

@@ -1,0 +1,76 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT u.id, u.username, u.look, u.must_change AS \"must_change: bool\",\n                  u.role_id = 1 AS \"is_admin: bool\",\n                  (u.id = 1 AND u.name_confirmed = 0) AS \"must_choose_name: bool\"\n           FROM users u\n           WHERE u.webauthn_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "username",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "username"
+          }
+        }
+      },
+      {
+        "name": "look",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "look"
+          }
+        }
+      },
+      {
+        "name": "must_change: bool",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "must_change"
+          }
+        }
+      },
+      {
+        "name": "is_admin: bool",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "must_choose_name: bool",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "19b3ac554db142cb4e996b5373ff56351ff38ab8ab7b4bde593ae27390f739ac"
+}

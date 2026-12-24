@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT key FROM story_pictures WHERE story_id = ? AND key NOT IN (SELECT key FROM story_pictures WHERE story_id <> ?)",
+  "describe": {
+    "columns": [
+      {
+        "name": "key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "story_pictures",
+            "name": "key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "86ed770df0be3dfe550c8dc1eb1da5b493279e0497ea161c2ef9ea18b25790a8"
+}

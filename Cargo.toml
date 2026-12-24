@@ -1,0 +1,12 @@
+[workspace]
+members = ["server", "print", "print/wasm"]
+exclude = ["app"]
+resolver = "3"
+
+# The printing code the browser downloads: small and fast.
+[profile.wasm]
+inherits = "release"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

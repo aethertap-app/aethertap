@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT dc.id AS \"id!\", dc.board, dc.quantity, dc.scryfall_id, c.data FROM deck_cards dc\n           JOIN cards c ON c.scryfall_id = dc.scryfall_id WHERE dc.deck_id = ?\n           ORDER BY CASE dc.board WHEN 'commander' THEN 0 WHEN 'main' THEN 1 WHEN 'side' THEN 2\n                    WHEN 'maybe' THEN 3 ELSE 4 END, dc.position",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "deck_cards",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "board",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "deck_cards",
+            "name": "board"
+          }
+        }
+      },
+      {
+        "name": "quantity",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "deck_cards",
+            "name": "quantity"
+          }
+        }
+      },
+      {
+        "name": "scryfall_id",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "deck_cards",
+            "name": "scryfall_id"
+          }
+        }
+      },
+      {
+        "name": "data",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "data"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d68ff362566556610422c77450ebae7ea484f479cadd8bab4cb31306d6dc80a5"
+}

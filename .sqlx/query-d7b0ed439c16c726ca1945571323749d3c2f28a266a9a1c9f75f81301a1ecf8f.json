@@ -1,0 +1,170 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT game, seat, user, name, deck, deck_name, commanders, life, poison, out, out_by,\n                  counters, time_ms\n           FROM game_seats WHERE game IN (SELECT value FROM json_each(?)) ORDER BY game, seat",
+  "describe": {
+    "columns": [
+      {
+        "name": "game",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "game"
+          }
+        }
+      },
+      {
+        "name": "seat",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "seat"
+          }
+        }
+      },
+      {
+        "name": "user",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "user"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "deck",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "deck"
+          }
+        }
+      },
+      {
+        "name": "deck_name",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "deck_name"
+          }
+        }
+      },
+      {
+        "name": "commanders",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "commanders"
+          }
+        }
+      },
+      {
+        "name": "life",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "life"
+          }
+        }
+      },
+      {
+        "name": "poison",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "poison"
+          }
+        }
+      },
+      {
+        "name": "out",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "out"
+          }
+        }
+      },
+      {
+        "name": "out_by",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "out_by"
+          }
+        }
+      },
+      {
+        "name": "counters",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "counters"
+          }
+        }
+      },
+      {
+        "name": "time_ms",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "time_ms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "d7b0ed439c16c726ca1945571323749d3c2f28a266a9a1c9f75f81301a1ecf8f"
+}

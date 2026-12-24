@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM prints WHERE id = ? AND user_id = ? AND received = 'waiting'\n         RETURNING sent_from",
+  "describe": {
+    "columns": [
+      {
+        "name": "sent_from",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "prints",
+            "name": "sent_from"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "ef117e983323cab7fd3b1b1dee11f22c365b9e2aa96e10fd62e6737d9676fade"
+}

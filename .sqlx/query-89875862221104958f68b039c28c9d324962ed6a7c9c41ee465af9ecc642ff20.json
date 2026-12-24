@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT scryfall_id FROM cards WHERE oracle_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "scryfall_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "scryfall_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "89875862221104958f68b039c28c9d324962ed6a7c9c41ee465af9ecc642ff20"
+}

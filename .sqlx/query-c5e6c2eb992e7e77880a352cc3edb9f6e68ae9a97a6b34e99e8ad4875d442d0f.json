@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO prints (user_id, name, preset_id, sheet, slots, created_at, updated_at,\n                             received, sent_by, sent_from)\n         VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": []
+  },
+  "hash": "c5e6c2eb992e7e77880a352cc3edb9f6e68ae9a97a6b34e99e8ad4875d442d0f"
+}

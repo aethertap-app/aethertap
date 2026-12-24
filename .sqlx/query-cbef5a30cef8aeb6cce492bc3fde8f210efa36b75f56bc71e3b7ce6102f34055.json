@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT dt.deck_id AS \"deck_id!\", dt.tag AS \"tag!\"\n           FROM deck_tags dt JOIN decks d ON d.id = dt.deck_id\n           WHERE d.user_id = ?\n           ORDER BY dt.tag COLLATE NOCASE",
+  "describe": {
+    "columns": [
+      {
+        "name": "deck_id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "deck_tags",
+            "name": "deck_id"
+          }
+        }
+      },
+      {
+        "name": "tag!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "deck_tags",
+            "name": "tag"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "cbef5a30cef8aeb6cce492bc3fde8f210efa36b75f56bc71e3b7ce6102f34055"
+}

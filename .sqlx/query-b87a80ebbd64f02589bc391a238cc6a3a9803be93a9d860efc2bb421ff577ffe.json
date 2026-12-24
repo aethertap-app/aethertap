@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT salt AS \"salt!: Vec<u8>\", key AS \"key!: Vec<u8>\", keep, last_error, last_error_at\n           FROM backups WHERE id = 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "salt!: Vec<u8>",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "backups",
+            "name": "salt"
+          }
+        }
+      },
+      {
+        "name": "key!: Vec<u8>",
+        "ordinal": 1,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "backups",
+            "name": "key"
+          }
+        }
+      },
+      {
+        "name": "keep",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "backups",
+            "name": "keep"
+          }
+        }
+      },
+      {
+        "name": "last_error",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "backups",
+            "name": "last_error"
+          }
+        }
+      },
+      {
+        "name": "last_error_at",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "backups",
+            "name": "last_error_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "b87a80ebbd64f02589bc391a238cc6a3a9803be93a9d860efc2bb421ff577ffe"
+}

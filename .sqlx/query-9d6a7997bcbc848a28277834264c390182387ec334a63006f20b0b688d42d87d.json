@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM live_game_users WHERE live_game = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "9d6a7997bcbc848a28277834264c390182387ec334a63006f20b0b688d42d87d"
+}

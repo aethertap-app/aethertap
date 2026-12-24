@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT body, expires_at FROM outside_cache WHERE source = ? AND key = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "body",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "outside_cache",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "name": "expires_at",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "outside_cache",
+            "name": "expires_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "70a95f7dea6e360c2ef74125f741bb2a665fd921d04b1e3ad3190046144b0775"
+}

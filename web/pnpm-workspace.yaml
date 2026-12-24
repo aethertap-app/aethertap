@@ -1,0 +1,4 @@
+# protobufjs's build script is a code generator for its protobuf CLI; the runtime needs none of
+# it, so refuse the script instead of approving it.
+allowBuilds:
+  protobufjs: false

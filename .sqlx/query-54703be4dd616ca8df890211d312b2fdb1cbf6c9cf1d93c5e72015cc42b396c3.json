@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO decks (name, format, user_id, created_at, updated_at, made_key)\n           VALUES (?, ?, ?, ?, ?, ?)\n           ON CONFLICT(user_id, made_key) DO NOTHING\n           RETURNING id AS \"id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "decks",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "54703be4dd616ca8df890211d312b2fdb1cbf6c9cf1d93c5e72015cc42b396c3"
+}

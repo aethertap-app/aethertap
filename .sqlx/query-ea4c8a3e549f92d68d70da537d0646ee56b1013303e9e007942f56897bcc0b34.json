@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT locked AS \"locked: bool\" FROM presets\n           WHERE id = ? AND (locked = 1 OR user_id = ?)",
+  "describe": {
+    "columns": [
+      {
+        "name": "locked: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "presets",
+            "name": "locked"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ea4c8a3e549f92d68d70da537d0646ee56b1013303e9e007942f56897bcc0b34"
+}

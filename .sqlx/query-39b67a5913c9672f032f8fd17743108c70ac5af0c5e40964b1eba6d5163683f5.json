@@ -1,0 +1,57 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT d.id AS \"deck_id!\", d.name, dc.board, SUM(dc.quantity) AS \"quantity!: i64\"\n           FROM deck_cards dc JOIN cards c ON c.scryfall_id = dc.scryfall_id\n           JOIN decks d ON d.id = dc.deck_id\n           WHERE c.oracle_id = ? AND d.user_id = ?\n           GROUP BY d.id, dc.board ORDER BY d.name, dc.board",
+  "describe": {
+    "columns": [
+      {
+        "name": "deck_id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "decks",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "decks",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "board",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "deck_cards",
+            "name": "board"
+          }
+        }
+      },
+      {
+        "name": "quantity!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "39b67a5913c9672f032f8fd17743108c70ac5af0c5e40964b1eba6d5163683f5"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO source_pauses (source, until) VALUES (?, ?)\n             ON CONFLICT (source) DO UPDATE SET until = excluded.until",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "4bee3ac9868a029c8c402aa5720198d7c4349198cca9edec0431098c75a52bb0"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE prints SET received = 'accepted', queued_at = ?\n         WHERE id = ? AND user_id = ? AND received = 'waiting'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "67919f6c326b82dd9dd26e07f05acfbbcf579d83ee2bc0e6e60033f96999611f"
+}

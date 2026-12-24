@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- The deck's picture, drawn to share or to save; a saved PDF comes from here too. -->
+    <cache-path name="share" path="share/" />
+</paths>

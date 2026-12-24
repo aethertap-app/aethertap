@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT tag AS \"tag!\" FROM deck_tags WHERE deck_id = ? ORDER BY tag COLLATE NOCASE",
+  "describe": {
+    "columns": [
+      {
+        "name": "tag!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "deck_tags",
+            "name": "tag"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "796536dc308a22e28667de4ce30b88133b216d18b718f9c05a0e316ce43c8818"
+}

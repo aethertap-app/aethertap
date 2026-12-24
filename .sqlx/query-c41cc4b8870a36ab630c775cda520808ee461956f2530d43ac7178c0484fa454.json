@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT dc.deck_id AS \"deck_id!\", c.name AS card_name, c.data AS card_data\n           FROM deck_cards dc JOIN cards c ON c.scryfall_id = dc.scryfall_id\n           WHERE dc.board = 'commander'\n           ORDER BY dc.deck_id, dc.position",
+  "describe": {
+    "columns": [
+      {
+        "name": "deck_id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "deck_cards",
+            "name": "deck_id"
+          }
+        }
+      },
+      {
+        "name": "card_name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "card_data",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "data"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c41cc4b8870a36ab630c775cda520808ee461956f2530d43ac7178c0484fa454"
+}

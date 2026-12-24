@@ -1,0 +1,194 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.id AS \"game!\", g.winner, g.started_at, g.ended_at, g.turns, g.first_seat,\n                  gs.seat, gs.user, gs.name, gs.deck_name, gs.commanders, gs.out, gs.out_by,\n                  gs.unclaimed AS \"unclaimed: bool\", g.format AS \"format!\"\n           FROM games g JOIN game_seats gs ON gs.game = g.id\n           WHERE EXISTS (SELECT 1 FROM game_seats mine\n                         WHERE mine.game = g.id AND mine.user = ?\n                           AND mine.answer = 'accepted')\n           ORDER BY g.id, gs.seat",
+  "describe": {
+    "columns": [
+      {
+        "name": "game!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "games",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "winner",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "games",
+            "name": "winner"
+          }
+        }
+      },
+      {
+        "name": "started_at",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "games",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "name": "ended_at",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "games",
+            "name": "ended_at"
+          }
+        }
+      },
+      {
+        "name": "turns",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "games",
+            "name": "turns"
+          }
+        }
+      },
+      {
+        "name": "first_seat",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "games",
+            "name": "first_seat"
+          }
+        }
+      },
+      {
+        "name": "seat",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "seat"
+          }
+        }
+      },
+      {
+        "name": "user",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "user"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "deck_name",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "deck_name"
+          }
+        }
+      },
+      {
+        "name": "commanders",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "commanders"
+          }
+        }
+      },
+      {
+        "name": "out",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "out"
+          }
+        }
+      },
+      {
+        "name": "out_by",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "out_by"
+          }
+        }
+      },
+      {
+        "name": "unclaimed: bool",
+        "ordinal": 13,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "game_seats",
+            "name": "unclaimed"
+          }
+        }
+      },
+      {
+        "name": "format!",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "games",
+            "name": "format"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "2f66e507b91a686ae033af5acf17d3b1ba4404e52b4ec67833f7ab49ff34883a"
+}

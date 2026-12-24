@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE backups SET last_error = NULL, last_error_at = NULL WHERE id = 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "6fbaf7aea5c51784ea8a0b8ce58d67f944ad037a16242be6f0d14ab453ad757c"
+}

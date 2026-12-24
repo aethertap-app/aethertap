@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO exported_cards (user_id, card, copies) VALUES (?, ?, ?)\n             ON CONFLICT (user_id, card) DO UPDATE SET copies = copies + excluded.copies",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "48ee9519b72566f4b115922d65f0aa37e81268645ccd70236b3319c6e0eb3cf1"
+}

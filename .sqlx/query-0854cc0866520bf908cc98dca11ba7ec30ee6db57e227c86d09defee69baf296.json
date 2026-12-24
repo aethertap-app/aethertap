@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO presets (name, sheet, is_default, locked, updated_at)\n         SELECT ?, ?, 1, 1, ? WHERE NOT EXISTS (SELECT 1 FROM presets)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "0854cc0866520bf908cc98dca11ba7ec30ee6db57e227c86d09defee69baf296"
+}

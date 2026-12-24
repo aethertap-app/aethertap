@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE users SET role_id = ? WHERE role_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "1b8141825b866a8179ce15a0f3316af89221a03c7b05fd761bed3c98b1b292d3"
+}

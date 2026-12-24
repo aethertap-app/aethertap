@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT other.id AS \"id!\" FROM deck_cards me JOIN deck_cards other\n           ON other.deck_id = me.deck_id AND other.scryfall_id = me.scryfall_id AND other.board = ? AND other.id <> me.id\n           WHERE me.id = ? AND me.deck_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "deck_cards",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "334efbf441f303144cb0c697215b002c7128781b8f7e930c857111c754197101"
+}

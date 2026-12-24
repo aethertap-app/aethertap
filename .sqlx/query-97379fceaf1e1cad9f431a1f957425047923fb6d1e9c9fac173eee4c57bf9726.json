@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO outside_cache (source, key, body, fetched_at, expires_at) VALUES (?, ?, ?, ?, ?)\n             ON CONFLICT (source, key) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at,\n                 expires_at = excluded.expires_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "97379fceaf1e1cad9f431a1f957425047923fb6d1e9c9fac173eee4c57bf9726"
+}

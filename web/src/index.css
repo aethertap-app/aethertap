@@ -1,0 +1,708 @@
+@import 'tailwindcss';
+@import './motion.css';
+
+/* The page is dark unless its root says light (lib/look.ts), and a part of it can stay dark on its own. */
+@custom-variant dark (&:where(:root:not([data-look='light']) *, [data-look='dark'] *));
+
+/*
+ * Window height steps, for the dialogs that never scroll and give way as the window shortens.
+ * Declared in ascending order on purpose: Tailwind orders arbitrary media variants as text,
+ * so a 1050px rule would land before a 900px one and lose to it.
+ */
+@custom-variant vh620 (@media (min-height: 620px));
+@custom-variant vh700 (@media (min-height: 700px));
+@custom-variant vh760 (@media (min-height: 760px));
+@custom-variant vh880 (@media (min-height: 880px));
+@custom-variant vh900 (@media (min-height: 900px));
+@custom-variant vh1050 (@media (min-height: 1050px));
+@custom-variant vh1100 (@media (min-height: 1100px));
+/* A live game's windows lay themselves out by the tile they fill: one too short to stack its parts. */
+@custom-variant tile-short (@container (max-height: 260px));
+
+@theme {
+  /* Bundled through @fontsource in main.tsx, so no request leaves the host. */
+  --font-sans: 'Geist Variable', ui-sans-serif, system-ui, 'Segoe UI', sans-serif;
+  /* The life and the counts of the live game, as large as a tile lets them be. */
+  --font-life: 'Barlow Condensed', 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Code', Consolas, monospace;
+
+  /* The caret InputOTP draws in its active slot. */
+  --animate-caret-blink: caret-blink 1s ease-out infinite;
+  @keyframes caret-blink {
+    0%,
+    70%,
+    100% {
+      opacity: 1;
+    }
+    20%,
+    50% {
+      opacity: 0;
+    }
+  }
+
+  /*
+   * The dark palette, from five colours; the light one is under [data-look='light'] below: plum #1B0C1D the page, dark plum #12081A
+   * the panels on it, ice white #ECF5FF the text, violet #8779E2 for action and state, orange
+   * #F56A00 for highlights in data (charts, counts, prices). Lighter plum steps raise and divide;
+   * the text dims toward navy. Violet and orange are never large fills.
+   */
+  /* Not called base: Tailwind v4 turns a colour token named base into a text-base colour utility,
+     which would paint every text-base element in this colour over its font size. */
+  --color-ground: #1b0c1d;
+  --color-surface: #12081a;
+  --color-raised: #22122c;
+  --color-line: #2e1a3a;
+  --color-line-strong: #43294f;
+  --color-ink: #ecf5ff;
+  --color-ink-dim: #aab8cf;
+  --color-ink-faint: #7587a6;
+  --color-accent: #8779e2;
+  --color-accent-hi: #a79cec;
+  --color-highlight: #f56a00;
+  /* The highlight as a bar or a line, where light has room for a brighter orange than text does. */
+  --color-chart: #f56a00;
+  /* The semaphore: kept apart from the violet and the orange. */
+  --color-good: #3fa87a;
+  --color-wait: #e0a33a;
+  --color-track: #5fb3e8;
+  --color-bad: #e0473f;
+  /* The favourite star, and nothing else. */
+  --color-star: #f2c94c;
+  /* A failure told over the camera, where nothing may show through. */
+  --color-alarm: #2d1021;
+  --color-alarm-line: #7a2c38;
+  --color-alarm-ink: #ffb3ad;
+
+  /* Tight scale. Every step is deliberate, nothing between 1.375 and 1.875. */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.125rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.9375rem;
+  --text-base--line-height: 1.5rem;
+  --text-lg: 1.0625rem;
+  --text-lg--line-height: 1.6rem;
+  --text-xl: 1.375rem;
+  --text-xl--line-height: 1.75rem;
+  --text-2xl: 1.875rem;
+  --text-2xl--line-height: 2.125rem;
+  --text-3xl: 2.5rem;
+  --text-3xl--line-height: 2.6rem;
+
+  --radius-card: 0.375rem;
+
+  /* Layers separate by light: a faint top highlight, plus a deeper shadow for anything floating. */
+  --shadow-raised: inset 0 1px 0 var(--lit), 0 1px 2px var(--shade-low);
+  --shadow-overlay: inset 0 1px 0 var(--lit), 0 24px 64px -12px var(--shade), 0 0 0 1px var(--rim);
+}
+
+/* How much of the screen's edges the device keeps for itself: the camera's row, the gesture line. The
+   Android app tells them itself, with where a title fits beside the camera. */
+:root {
+  --edge-top: env(safe-area-inset-top, 0px);
+  --edge-bottom: env(safe-area-inset-bottom, 0px);
+  --title-start: 0px;
+  --title-end: 100vw;
+}
+
+/* Native controls and their popups follow color-scheme, so a plain select drops down in the same look.
+   The selectors take any element with the attribute, so Settings can picture one look inside the other. */
+:root,
+[data-look='dark'] {
+  color-scheme: dark;
+  --lit: rgb(236 245 255 / 0.06);
+  --shade-low: transparent;
+  --shade: rgb(0 0 0 / 0.7);
+  --rim: rgb(0 0 0 / 0.4);
+}
+
+/*
+ * shadcn components speak a fixed token vocabulary. Rather than paste in the stock zinc
+ * palette, every one of those tokens is defined here in terms of the palette above.
+ * That is what keeps the components consistent with the rest of the app instead of looking
+ * like a default install.
+ */
+:root,
+[data-look] {
+  --radius: 0.375rem;
+  --background: var(--color-ground);
+  --foreground: var(--color-ink);
+  --card: var(--color-surface);
+  --card-foreground: var(--color-ink);
+  --popover-foreground: var(--color-ink);
+  --primary: var(--color-accent);
+  --secondary: var(--color-raised);
+  --secondary-foreground: var(--color-ink);
+  --muted-foreground: var(--color-ink-dim);
+  --accent-foreground: var(--color-ink);
+  --destructive: var(--color-bad);
+  --destructive-foreground: #ffffff;
+  --border: var(--color-line);
+  --ring: var(--color-accent);
+  /* The sidebar sits one step above the page, active entries on the raised surface. */
+  --sidebar: var(--color-surface);
+  --sidebar-foreground: var(--color-ink-dim);
+  --sidebar-primary: var(--color-accent);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--active);
+  --sidebar-accent-foreground: var(--color-ink);
+  --sidebar-border: var(--color-line);
+  --sidebar-ring: var(--color-accent);
+}
+
+/* The few steps that are not in the palette, in dark. */
+:root,
+[data-look='dark'] {
+  --popover: #170b20;
+  /* Plum on violet reads at 5:1, white on it would not. */
+  --primary-foreground: #1b0c1d;
+  --muted: #170b20;
+  --accent: #2a1736;
+  --input: #43294f;
+  --active: #22122c;
+}
+
+/* The light look: white panels on lilac. Violet, orange and the state colours are darker, so each reads
+   at 4.5:1 as text on white and on the lilac. */
+[data-look='light'] {
+  color-scheme: light;
+  --color-ground: #f1edf6;
+  --color-surface: #ffffff;
+  /* Most often laid on at 40%, which makes a panel's head #f7f5fb. */
+  --color-raised: #ebe6f4;
+  --color-line: #ddd3e7;
+  --color-line-strong: #c4b6d2;
+  --color-ink: #1b0c1d;
+  --color-ink-dim: #54465e;
+  --color-ink-faint: #6b5d77;
+  --color-accent: #5a49bd;
+  --color-accent-hi: #47379f;
+  --color-highlight: #b04600;
+  --color-chart: #d95d00;
+  --color-good: #1f7350;
+  --color-wait: #875600;
+  --color-track: #1d6a9c;
+  --color-bad: #b8322b;
+  --color-star: #8f6a00;
+  --color-alarm: #fdf1f0;
+  --color-alarm-line: #dfa19d;
+  --color-alarm-ink: #b8322b;
+
+  --lit: transparent;
+  --shade-low: rgb(27 12 29 / 0.06);
+  --shade: rgb(27 12 29 / 0.28);
+  --rim: rgb(27 12 29 / 0.08);
+
+  --popover: #ffffff;
+  --primary-foreground: #ffffff;
+  --muted: #f7f4fa;
+  --accent: #eeeafa;
+  --input: #8f80a0;
+  --active: #e6e0f7;
+}
+
+/* The dark palette again, for a dark picture inside the light look. */
+[data-look='light'] [data-look='dark'] {
+  --color-ground: #1b0c1d;
+  --color-surface: #12081a;
+  --color-raised: #22122c;
+  --color-line: #2e1a3a;
+  --color-line-strong: #43294f;
+  --color-ink: #ecf5ff;
+  --color-ink-dim: #aab8cf;
+  --color-ink-faint: #7587a6;
+  --color-accent: #8779e2;
+  --color-accent-hi: #a79cec;
+  --color-highlight: #f56a00;
+  --color-chart: #f56a00;
+  --color-good: #3fa87a;
+  --color-wait: #e0a33a;
+  --color-track: #5fb3e8;
+  --color-bad: #e0473f;
+  --color-star: #f2c94c;
+  --color-alarm: #2d1021;
+  --color-alarm-line: #7a2c38;
+  --color-alarm-ink: #ffb3ad;
+}
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 2px);
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 2px);
+  --radius-xl: calc(var(--radius) + 6px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent-bg: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+}
+
+@layer base {
+  /* Tailwind v4 leaves a border the colour of the text. A border nobody coloured is a line. */
+  *,
+  ::before,
+  ::after {
+    border-color: var(--color-line);
+  }
+
+  html {
+    background-color: var(--color-ground);
+  }
+
+  body {
+    background-color: var(--color-ground);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.006em;
+  }
+
+  ::selection {
+    background-color: var(--color-accent);
+    color: var(--color-ground);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  /* Scrollbars everywhere, in the shadcn look: a thin rounded thumb in the plum line colour on
+     a clear track, a little brighter under the pointer, no arrow buttons. Current Chrome and Edge
+     turn off ::-webkit-scrollbar rules when scrollbar-width or scrollbar-color is set, so the
+     standard properties go only to browsers without them (Firefox). Phones keep their own fading
+     scrollbars, so pointer: fine guards both. The hover step mixes two existing tokens; the
+     palette has no brighter line step. */
+  @supports not selector(::-webkit-scrollbar) {
+    @media (pointer: fine) {
+      * {
+        scrollbar-width: thin;
+        scrollbar-color: var(--color-line-strong) transparent;
+      }
+    }
+  }
+
+  @media (pointer: fine) {
+    *::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    *::-webkit-scrollbar-button {
+      display: none;
+    }
+    *::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+    *::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    *::-webkit-scrollbar-thumb {
+      background: var(--color-line-strong);
+      border-radius: 9999px;
+    }
+    *::-webkit-scrollbar-thumb:hover {
+      background: color-mix(in oklab, var(--color-line-strong), var(--color-ink) 20%);
+    }
+  }
+}
+
+/* What the user moves to slides in from the side it lies on, `.slide-in`, and what arrives rises
+   in one after another, `--i` places apart, `--step` each, `.rise`. What the user just changed
+   pops, `.pop`. Reduced motion keeps the fade alone. */
+.slide-in {
+  animation: slide-in 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.slide-in[data-back] {
+  --slide-from: -2rem;
+}
+.rise {
+  animation: rise 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation-delay: calc(var(--i, 0) * var(--step, 45ms) + 80ms);
+}
+.pop {
+  animation: pop 0.5s cubic-bezier(0.3, 1.5, 0.5, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .slide-in,
+  .slide-in[data-back] {
+    --slide-from: 0;
+  }
+  .rise {
+    --rise-by: 0;
+  }
+  .pop {
+    animation-name: rise;
+  }
+}
+@keyframes slide-in {
+  from {
+    opacity: 0;
+    translate: var(--slide-from, 2rem) 0;
+  }
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    translate: 0 var(--rise-by, 0.75rem);
+  }
+}
+@keyframes pop {
+  from {
+    opacity: 0;
+    scale: 0.6;
+  }
+}
+
+/* The coin toss on the table: a short 3D spin about the coin's own axis; under reduced motion
+   a fade in its place. */
+.coin-toss {
+  animation: coin-spin 0.6s ease-out;
+}
+@keyframes coin-spin {
+  from {
+    transform: rotateY(0deg);
+  }
+  to {
+    transform: rotateY(1080deg);
+  }
+}
+@keyframes coin-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .coin-toss {
+    animation: coin-fade 0.6s ease-out;
+  }
+}
+
+/* A tile below ten life, and not out: red gathers at its edges and breathes, slowly, under everything
+   on it, so the number never pulses. Still under reduced motion. */
+.low-wash {
+  box-shadow: inset 0 0 40px rgb(224 71 63 / 0.35);
+}
+.low-breath {
+  box-shadow: inset 0 0 80px rgb(224 71 63 / 0.6);
+  animation: low-breath 1.6s ease-in-out infinite;
+}
+@keyframes low-breath {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* The middle button's card stands upright, and lies on its side, tapped, while the Game window shows. */
+.hub-card {
+  transform-origin: 128px 128px;
+  transform: rotate(90deg);
+  transition: transform 180ms ease-out;
+}
+.hub-card[data-tapped] {
+  transform: none;
+}
+
+/* The orange light of a busy button whose job is done (busy-lit), round a tile's edge: the line is
+   orange and shines into the tile. As a turn starts it shows once, 1 s longer than on a button, and
+   the player's line comes back as it dies down. */
+.line-glow-in {
+  box-shadow: inset 0 0 28px rgb(245 106 0 / 0.5);
+}
+.line-glow-out {
+  box-shadow: 0 0 28px rgb(245 106 0 / 0.5);
+}
+.turn-light {
+  animation: turn-light 2.4s ease-out both;
+}
+.line-away {
+  animation: line-away 2.4s ease-in;
+}
+@keyframes turn-light {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  6%,
+  25% {
+    opacity: 1;
+  }
+}
+@keyframes line-away {
+  0%,
+  45% {
+    opacity: 0;
+  }
+}
+/* Reduced motion: nothing breathes. A turn's start keeps its one fade. */
+@media (prefers-reduced-motion: reduce) {
+  .low-breath {
+    animation: none;
+    opacity: 0.4;
+  }
+  .hub-card {
+    transition: none;
+  }
+}
+
+/*
+ * Table motion, step 12e2. Every entering animation is ease-out and every leaving animation ease-in,
+ * all between 150 and 250 ms (the play button's waiting pulse excepted, which the plan sets at
+ * 1.2 s), and every one of them moves transform and opacity only, never a layout property. The one
+ * media block at the end turns all of it off under prefers-reduced-motion: the change still happens,
+ * only instantly.
+ */
+
+/* A life number rolls the way it changed: up for a gain, down for a loss (brand motion, Life). */
+.life-tick-up {
+  display: inline-block;
+  animation: roll 0.25s var(--ease-out);
+  --from: 60%;
+}
+.life-tick-down {
+  display: inline-block;
+  animation: roll 0.25s var(--ease-out);
+  --from: -60%;
+}
+/* The running change beside the life fades in as the taps come in, and rises 6 px as it fades out
+   when it settles. */
+.change-in {
+  animation: change-in 180ms ease-out;
+}
+.change-out {
+  animation: change-out 180ms ease-in;
+}
+@keyframes change-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes change-out {
+  to {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+/* A tile's panel fades in as its player reads it, and fades back out on close. It takes no taps
+   while leaving. */
+.panel-in {
+  animation: panel-in 150ms ease-out;
+}
+.panel-out {
+  animation: panel-out 120ms ease-in;
+  animation-fill-mode: forwards;
+  pointer-events: none;
+}
+@keyframes panel-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes panel-out {
+  to {
+    opacity: 0;
+  }
+}
+
+/* A thing that opens over a tile, like the Counters quick list, fades and scales in from 0.92. */
+.popover-in {
+  animation: popover-in 160ms ease-out;
+}
+@keyframes popover-in {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+}
+
+/* A new badge fades and scales in from 0.8; a value change gives it the same small pop as life, at
+   1.12. */
+.badge-in {
+  animation: badge-in 160ms ease-out;
+}
+.badge-pop {
+  animation: badge-pop 180ms ease-out;
+}
+@keyframes badge-in {
+  from {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+}
+@keyframes badge-pop {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.12);
+  }
+}
+
+/* A window fades with its backdrop and scales from 0.96. */
+.window-in {
+  animation: window-in 200ms ease-out;
+}
+.backdrop-in {
+  animation: backdrop-in 200ms ease-out;
+}
+@keyframes window-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+@keyframes backdrop-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* The turn pill fades in on its new tile. */
+.pill-in {
+  animation: pill-in 250ms ease-out;
+}
+@keyframes pill-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* The opening's winner ring fades in once the rolls have counted up. */
+.ring-in {
+  animation: ring-in 250ms ease-out;
+}
+@keyframes ring-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* The play button gives one soft pulse while it waits for the tap. */
+.play-pulse {
+  animation: play-pulse 1.2s ease-in-out infinite;
+}
+@keyframes play-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.06);
+  }
+}
+
+/* A dead seat: the skull block fades in, and the tile's greyscale eases in over 250 ms. Revive
+   reverses the greyscale on its own, as the transition runs both ways. */
+.dead-in {
+  animation: dead-in 250ms ease-out;
+}
+@keyframes dead-in {
+  from {
+    opacity: 0;
+  }
+}
+.art-grey {
+  transition: filter 250ms ease-out;
+}
+
+/* Every table animation off under reduced motion: the change still happens, only instantly. The
+   leaving panels unmount at once, as their hook drops the wait. */
+@media (prefers-reduced-motion: reduce) {
+  .life-tick-up,
+  .life-tick-down,
+  .change-in,
+  .change-out,
+  .panel-in,
+  .panel-out,
+  .popover-in,
+  .badge-in,
+  .badge-pop,
+  .window-in,
+  .backdrop-in,
+  .pill-in,
+  .ring-in,
+  .play-pulse,
+  .dead-in {
+    animation: none;
+  }
+  .art-grey {
+    transition: none;
+  }
+}
+
+/* What stands at the page's foot: `--under` the bar there, `--foot` with what waits for the server over
+   it. The way back up a page, the notices and the page's own end keep clear of them. */
+:root {
+  --under: 0rem;
+  --waiting: 0rem;
+  --pill: 0rem;
+  --foot: calc(var(--under) + var(--waiting) + var(--pill));
+}
+@media (max-width: 47.99rem) {
+  :root:has([data-section-bar]) {
+    --under: 4.25rem;
+  }
+  :root:has([data-phone-foot]) {
+    --under: 3.75rem;
+  }
+  :root:has(.tick-bar) {
+    --under: 7rem;
+  }
+  :root:has([data-waiting-bar]) {
+    --waiting: 4.25rem;
+  }
+  :root:has([data-offline-pill]) {
+    --pill: 2.5rem;
+  }
+  /* The ticked decks' own bar takes the sections' place, and so does the keyboard. */
+  :root:has(.tick-bar) [data-section-bar],
+  :root[data-keyboard] [data-section-bar] {
+    display: none;
+  }
+  :root[data-keyboard]:has([data-section-bar]) {
+    --under: 0rem;
+  }
+}
+@media (min-width: 64rem) {
+  main:has([data-side-column='lg']) {
+    --side: 23rem;
+  }
+}
+@media (min-width: 80rem) {
+  main:has([data-side-column]) {
+    --side: 23rem;
+  }
+}

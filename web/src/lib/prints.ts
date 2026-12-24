@@ -1,0 +1,326 @@
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { toast } from 'sonner'
+
+import { api, errorText, queryClient, refetchWhenIdle, type Sheet } from '@/lib/api'
+import type { CardView } from '@/lib/decks'
+
+export interface MpcArt {
+  id: string
+  name: string
+  dpi: number
+  source: string
+}
+
+export interface Slot {
+  card: string
+  face: 0 | 1
+  art: MpcArt | null
+  /** The user picked this art or printing themselves; a search never changes it. */
+  by_hand?: boolean
+  /** The last search found nothing for this card, which still prints its Scryfall picture. */
+  not_found?: boolean
+  /** The deck card the slot was made from. */
+  origin?: number | null
+}
+
+export interface Print {
+  id: number
+  name: string
+  deck_id: number | null
+  updated_at: number
+  preset_id: number | null
+  sheet: Sheet
+  slots: (Slot | null)[]
+  cards: Record<string, CardView>
+  /** How many copies of each printing's card the user has printed in all, whatever the printing; a
+   * card never printed is not in it. */
+  printed: Record<string, number>
+  /** How many copies of each printing's card the user has exported in all, by the same rule and
+   * kept apart from the printed ones; a card never exported is not in it. */
+  exported: Record<string, number>
+  /** Set on a print somebody sent to the user, which is never changed. */
+  received?: { from: string | null; waiting: boolean } | null
+}
+
+export interface PrintSummary {
+  id: number
+  name: string
+  deck_id: number | null
+  updated_at: number
+  cards: number
+  sheets: number
+  cover: string | null
+  /** Cards with no art to print; an export stops on them. */
+  no_art: number
+}
+
+export const PRINTS = ['prints'] as const
+export const printKey = (id: number) => ['print', id] as const
+
+export function usePrints() {
+  return useQuery({ queryKey: PRINTS, queryFn: () => api<PrintSummary[]>('/api/prints') })
+}
+
+export function usePrint(id: number) {
+  return useQuery({ queryKey: printKey(id), queryFn: () => api<Print>(`/api/prints/${id}`) })
+}
+
+/** A sheet's slots: one entry per slot, empty slots as null. */
+export type Slots = (Slot | null)[]
+
+export type PrintChange = Partial<Pick<Print, 'name' | 'sheet' | 'slots' | 'preset_id'>>
+
+/** A change applies on screen at once and is saved behind it; a refusal puts the print back. */
+export function usePrintChange(id: number) {
+  return useMutation(printChangeOptions(id))
+}
+
+/** What a print's changes run with, out of the hook so a test can drive them without React. */
+export function printChangeOptions(id: number) {
+  return {
+    mutationFn: (change: PrintChange) => api<Print>(`/api/prints/${id}`, { method: 'PATCH', body: change }),
+    onMutate: async (change: PrintChange) => {
+      await queryClient.cancelQueries({ queryKey: printKey(id) })
+      const before = queryClient.getQueryData<Print>(printKey(id))
+      if (before) queryClient.setQueryData(printKey(id), { ...before, ...change })
+      return { before }
+    },
+    onError: (error: unknown, _change: PrintChange, context: { before?: Print } | undefined) => {
+      // A refusal while newer changes are on their way must not write the old print back over
+      // them: the print is read from the server once the last one ends.
+      if (context?.before && queryClient.isMutating() <= 1) queryClient.setQueryData(printKey(id), context.before)
+      else if (context?.before) refetchWhenIdle(printKey(id))
+      toast.error(errorText(error))
+    },
+    onSuccess: (print: Print) => {
+      // A newer change may be on its way; only the last answer is kept.
+      if (queryClient.isMutating() <= 1) queryClient.setQueryData(printKey(id), print)
+      void queryClient.invalidateQueries({ queryKey: PRINTS })
+    },
+  }
+}
+
+/** Counts the saved print's cards as printed once more. The answer names the mark, so it can be
+ * taken back. */
+export const markPrinted = (id: number) =>
+  api<{ mark: number; print: Print }>(`/api/prints/${id}/printed`, { method: 'POST' })
+
+export const unmarkPrinted = (id: number, mark: number) =>
+  api<Print>(`/api/prints/${id}/printed/${mark}`, { method: 'DELETE' })
+
+/** Puts a print's new counts in place. Other prints hold the same cards, so they are read again. */
+export function settleCounts(print: Print) {
+  queryClient.setQueryData(printKey(print.id), print)
+  void queryClient.invalidateQueries({ queryKey: ['print'], predicate: (q) => q.queryKey[1] !== print.id })
+}
+
+function artEqual(a: MpcArt | null, b: MpcArt | null) {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.id === b.id && a.name === b.name && a.dpi === b.dpi && a.source === b.source
+}
+
+function slotEqual(a: Slot | null, b: Slot | null) {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.card === b.card &&
+    a.face === b.face &&
+    Boolean(a.by_hand) === Boolean(b.by_hand) &&
+    Boolean(a.not_found) === Boolean(b.not_found) &&
+    (a.origin ?? null) === (b.origin ?? null) &&
+    artEqual(a.art, b.art)
+  )
+}
+
+/** Whether two slot lists hold the same slots in the same order. */
+export function slotsEqual(a: Slots, b: Slots) {
+  return a.length === b.length && a.every((s, i) => slotEqual(s, b[i] ?? null))
+}
+
+/** Whether the on-screen draft differs from the saved slots. */
+export function draftUnsaved(draft: Slots, saved: Slots) {
+  return !slotsEqual(draft, saved)
+}
+
+/** The slots with one dragged to a new place: the dragged slot takes the place it is dropped on
+ * and the others shift, in either direction; dropping on the empty slot after the last card puts
+ * it last; dropping on itself leaves them as they are. */
+export function moveSlot<T>(slots: readonly T[], from: number, to: number): T[] {
+  if (from === to) return [...slots]
+  const next = [...slots]
+  const moved = next.splice(from, 1)
+  next.splice(to, 0, ...moved)
+  return next
+}
+
+/** The least the sheet wheel listener needs of its element, so a test can drive it without a DOM. */
+export interface WheelHost {
+  addEventListener(type: 'wheel', listener: (event: WheelEvent) => void, options: { passive: boolean }): void
+  removeEventListener(type: 'wheel', listener: (event: WheelEvent) => void): void
+}
+
+/** Ctrl and the wheel zoom the sheets, as in a document viewer. React's onWheel is passive, so the
+ * browser zooms the page too; this attaches the native listener with passive switched off, so the
+ * page scrolls without Ctrl as before. Answers the removal for the unmount. */
+export function wheelZoom(host: WheelHost, onZoom: (factor: number) => void): () => void {
+  const onWheel = (event: WheelEvent) => {
+    if (!event.ctrlKey) return
+    event.preventDefault()
+    onZoom(event.deltaY < 0 ? 1.1 : 1 / 1.1)
+  }
+  host.addEventListener('wheel', onWheel, { passive: false })
+  return () => host.removeEventListener('wheel', onWheel)
+}
+
+/** The image a slot prints, for the preview: MPC Autofill art when chosen, else the printing's
+ * face picture. Null when the slot has no MPC art and Scryfall has no picture of the face, which
+ * the sheet shows as a placeholder. */
+export function slotImage(slot: Slot, card: CardView | undefined) {
+  if (slot.art) return `/img/mpc/${slot.art.id}?w=400`
+  const src = (slot.face === 1 ? card?.back_image : card?.image) ?? null
+  return src ? square(src) : null
+}
+
+/** Art from here up is green in the art picker. */
+export const GOOD_DPI = 1200
+/** The resolution of Scryfall's pictures at card size, as the server counts it. */
+const SCRYFALL_DPI = 300
+
+/** The resolution of the art a slot prints: the art's, or Scryfall's when it has none. */
+export function slotDpi(slot: Slot): number {
+  return slot.art ? slot.art.dpi : SCRYFALL_DPI
+}
+
+/** Whether the export will upscale art of this resolution, by the server's own rule. */
+export function willUpscale(dpi: number, sheet: Sheet) {
+  return sheet.ai.enabled && (sheet.ai.apply === 'all' || dpi < sheet.dpi)
+}
+
+/** The resolutions a print can be set to; the automatic DPI rounds to one of these. */
+export const RESOLUTIONS = [300, 600, 900, 1200, 1800, 2400]
+
+/** The DPI a print follows the art's: the highest DPI of the art the slots print, rounded down
+ * to a resolution, so the best art always matches. Null when the print holds no card, and it
+ * keeps its own DPI then. */
+export function autoDpi(slots: Slots): number | null {
+  let top = 0
+  for (const s of slots) {
+    if (!s) continue
+    const dpi = slotDpi(s)
+    if (dpi > top) top = dpi
+  }
+  if (top === 0) return null
+  return RESOLUTIONS.findLast((r) => r <= top) ?? 300
+}
+
+/** The automatic DPI never goes under this while the export upscales art. */
+const AUTO_UPSCALE_MIN_DPI = 1200
+
+/** The sheet with its DPI following the art picked, while it is automatic. */
+export function withAutoDpi(sheet: Sheet, slots: Slots): Sheet {
+  if (!sheet.dpi_auto) return sheet
+  let dpi = autoDpi(slots) ?? sheet.dpi
+  if (sheet.ai.enabled) dpi = Math.max(dpi, AUTO_UPSCALE_MIN_DPI)
+  return dpi === sheet.dpi ? sheet : { ...sheet, dpi }
+}
+
+/** The least DPI of a print whose DPI follows its art: its own DPI would rise with the art found,
+ * and the next search would then turn down the art that set it. */
+const AUTO_MIN_DPI = 600
+
+/** The least DPI art is found at: the one chosen, else the print's own. */
+export const minDpi = (sheet: Sheet) => sheet.art.min_dpi ?? (sheet.dpi_auto ? AUTO_MIN_DPI : sheet.dpi)
+
+/** How good a slot's art is at the print's DPI: `matching` at the print's DPI or above, `lower`
+ * below it, and null only for a null slot. */
+export function slotQuality(slot: Slot | null, sheet: Sheet): 'matching' | 'lower' | null {
+  if (!slot) return null
+  return slotDpi(slot) >= sheet.dpi ? 'matching' : 'lower'
+}
+
+/** The face names of the cards with no art to print, each name once, in slot order: the faces
+ * Scryfall has no picture of and that hold no MPC art. An export or the queue will not take a
+ * print whose list is not empty. */
+export function missingArt(print: Pick<Print, 'slots' | 'cards'>): string[] {
+  const missing: string[] = []
+  for (const slot of print.slots) {
+    if (!slot) continue
+    if (slotImage(slot, print.cards[slot.card]) !== null) continue
+    const card = print.cards[slot.card]
+    const name = card ? faceName(slot, card) : ''
+    if (!missing.includes(name)) missing.push(name)
+  }
+  return missing
+}
+
+/** A card a search found nothing for, or that has no picture at all, as the print's page lists
+ * it. */
+export interface UnfoundCard {
+  /** The face's name, each name once. */
+  name: string
+  /** The first slot of the card in the print. */
+  index: number
+  /** The sheet the slot is on, counted from 1. */
+  sheet: number
+  /** False when the card has no picture to print at all. */
+  picture: boolean
+}
+
+/** The cards a search found nothing for (`not_found`) or that have no picture at all, one entry
+ * per face name, in slot order. */
+export function unfoundCards(print: Pick<Print, 'slots' | 'cards'>, perSheet: number): UnfoundCard[] {
+  const out: UnfoundCard[] = []
+  const seen = new Set<string>()
+  for (const [index, slot] of print.slots.entries()) {
+    if (!slot) continue
+    const image = slotImage(slot, print.cards[slot.card])
+    if (!slot.not_found && image !== null) continue
+    const card = print.cards[slot.card]
+    const name = card ? faceName(slot, card) : ''
+    if (seen.has(name)) continue
+    seen.add(name)
+    out.push({ name, index, sheet: Math.floor(index / perSheet) + 1, picture: image !== null })
+  }
+  return out
+}
+
+/** The print's cards with the printings picked in the art dialog and not saved yet beside them:
+ * a pick shows its picture at once, and the saved data wins where an id is in both. */
+export function withPickedCards(print: Pick<Print, 'cards'>, picked: Record<string, CardView>) {
+  return { ...picked, ...print.cards }
+}
+
+/** The card as it is cut: its printing's picture with the rounded corners filled with the
+ * border, a JPG the server makes once and keeps. */
+function square(src: string) {
+  return `${src}${src.includes('?') ? '&' : '?'}square=true`
+}
+
+export const isToken = (c: CardView) =>
+  c.layout === 'token' || c.layout === 'double_faced_token' || c.type_line.startsWith('Token')
+
+/** The name a slot's face goes by, for searching MPC Autofill. */
+export function faceName(slot: Slot, card: CardView) {
+  const faces = card.name.split(' // ')
+  return faces[slot.face] ?? card.name
+}
+
+/** The most characters a line of the sheet's placeholder holds. */
+const PLACEHOLDER_LINE = 26
+
+/** A card's name broken into lines for the sheet's placeholder, as many words as fit each. */
+export function wrapName(name: string): string[] {
+  const lines: string[] = []
+  let line = ''
+  for (const word of name.split(' ')) {
+    if (line && line.length + 1 + word.length > PLACEHOLDER_LINE) {
+      lines.push(line)
+      line = word
+    } else {
+      line = line ? `${line} ${word}` : word
+    }
+  }
+  if (line) lines.push(line)
+  return lines
+}

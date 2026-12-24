@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT spoilers_seen_at FROM users WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "spoilers_seen_at",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "spoilers_seen_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "6a6a250d986ee422b6a274e469f14d42f87054464fa3fb8727e0f745bdce5f50"
+}

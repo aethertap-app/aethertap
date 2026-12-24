@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM sessions\n          WHERE token_hash = (SELECT token_hash FROM devices WHERE id = ? AND user_id = ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "0c272224788c08190c217ac1699f4d326de9fff3193c61a2294494c586b4cffa"
+}

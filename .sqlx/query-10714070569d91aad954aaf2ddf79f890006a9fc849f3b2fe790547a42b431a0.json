@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (SELECT 1 FROM live_games WHERE device_id = ? AND host <> ?)\n               OR EXISTS (SELECT 1 FROM games WHERE device_id = ? AND host IS NOT ?) AS \"anothers!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "anothers!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "10714070569d91aad954aaf2ddf79f890006a9fc849f3b2fe790547a42b431a0"
+}

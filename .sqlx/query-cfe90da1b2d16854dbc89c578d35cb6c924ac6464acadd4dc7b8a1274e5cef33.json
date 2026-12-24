@@ -1,0 +1,88 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT s.created_at, s.refreshed_at, s.expires_at, s.user_id,\n                  u.must_change AS \"must_change: bool\",\n                  u.role_id = 1 AS \"is_admin: bool\",\n                  (s.totp_due = 1 AND u.totp_secret IS NULL AND EXISTS (\n                      SELECT 1 FROM settings WHERE key = 'require_totp' AND value = 'true'\n                  )) AS \"must_set_totp: bool\"\n           FROM sessions s\n           JOIN users u ON u.id = s.user_id\n           WHERE s.token_hash = ? AND s.expires_at > ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "created_at",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "refreshed_at",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "refreshed_at"
+          }
+        }
+      },
+      {
+        "name": "expires_at",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "name": "user_id",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "name": "must_change: bool",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "must_change"
+          }
+        }
+      },
+      {
+        "name": "is_admin: bool",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "must_set_totp: bool",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "cfe90da1b2d16854dbc89c578d35cb6c924ac6464acadd4dc7b8a1274e5cef33"
+}

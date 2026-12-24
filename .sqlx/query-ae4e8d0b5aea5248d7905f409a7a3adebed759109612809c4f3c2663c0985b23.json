@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT must_change AS \"must_change: bool\" FROM users WHERE id = 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "must_change: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "must_change"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ae4e8d0b5aea5248d7905f409a7a3adebed759109612809c4f3c2663c0985b23"
+}

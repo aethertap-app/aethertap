@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT until FROM source_pauses WHERE source = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "until",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "source_pauses",
+            "name": "until"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1aaec5d119c05f982f1db32bfb6113ddffede416716c403472367187484c0032"
+}

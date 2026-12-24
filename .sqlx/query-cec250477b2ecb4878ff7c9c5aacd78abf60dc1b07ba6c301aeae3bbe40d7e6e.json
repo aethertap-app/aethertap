@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.id AS \"id!\" FROM games g\n           WHERE g.host = ?\n              OR EXISTS (SELECT 1 FROM game_seats gs WHERE gs.game = g.id AND gs.user = ?\n                         AND gs.answer = 'accepted')\n           ORDER BY g.ended_at DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "games",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "cec250477b2ecb4878ff7c9c5aacd78abf60dc1b07ba6c301aeae3bbe40d7e6e"
+}

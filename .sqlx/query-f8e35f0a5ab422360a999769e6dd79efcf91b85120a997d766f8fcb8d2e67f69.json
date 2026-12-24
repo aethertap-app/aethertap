@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO backups (id, salt, key, keep) VALUES (1, ?1, ?2, ?3)\n         ON CONFLICT (id) DO UPDATE SET salt = excluded.salt, key = excluded.key, keep = excluded.keep",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "f8e35f0a5ab422360a999769e6dd79efcf91b85120a997d766f8fcb8d2e67f69"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM print_marks WHERE id = ? AND user_id = ? AND print_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "2d312643b6bddb1e161265e06cc5f8538e2bc3aeab9b38375348672ca6f9711d"
+}

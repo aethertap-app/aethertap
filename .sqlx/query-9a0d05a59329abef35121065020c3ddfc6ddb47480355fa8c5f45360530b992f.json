@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE presets SET used_at = ? WHERE id = ? AND (locked = 1 OR user_id = ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "9a0d05a59329abef35121065020c3ddfc6ddb47480355fa8c5f45360530b992f"
+}

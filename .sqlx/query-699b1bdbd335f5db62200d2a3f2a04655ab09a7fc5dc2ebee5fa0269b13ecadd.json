@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE users SET webauthn_id = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "699b1bdbd335f5db62200d2a3f2a04655ab09a7fc5dc2ebee5fa0269b13ecadd"
+}

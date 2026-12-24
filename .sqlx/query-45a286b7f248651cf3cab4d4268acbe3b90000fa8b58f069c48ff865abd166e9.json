@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE prints SET name = COALESCE(?, name), sheet = COALESCE(?, sheet),\n             slots = COALESCE(?, slots), preset_id = COALESCE(?, preset_id), updated_at = ?\n             WHERE id = ? AND user_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "45a286b7f248651cf3cab4d4268acbe3b90000fa8b58f069c48ff865abd166e9"
+}

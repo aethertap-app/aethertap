@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO passkeys (user_id, name, rp_id, credential, created_at, last_used_at) VALUES (?, ?, 'aethertap.example', '{}', 1, NULL)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "a5287298804cd7097ce177de1de60f45d76d429e130993c68ded260c2f00623a"
+}

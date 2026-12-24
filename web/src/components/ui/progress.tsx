@@ -1,0 +1,25 @@
+'use client'
+
+import * as React from 'react'
+import { cn } from '@/lib/utils'
+import { Progress as ProgressPrimitive } from 'radix-ui'
+
+/** A thin bar of how much: orange, as every count and chart is. */
+function Progress({ className, value, ...props }: React.ComponentProps<typeof ProgressPrimitive.Root>) {
+  return (
+    <ProgressPrimitive.Root
+      data-slot="progress"
+      className={cn('relative h-1 w-full overflow-hidden rounded-full bg-line', className)}
+      value={value}
+      {...props}
+    >
+      <ProgressPrimitive.Indicator
+        data-slot="progress-indicator"
+        className="h-full w-full flex-1 rounded-full bg-chart transition-transform duration-300 motion-reduce:transition-none"
+        style={{ transform: `translateX(-${100 - (value || 0)}%)` }}
+      />
+    </ProgressPrimitive.Root>
+  )
+}
+
+export { Progress }

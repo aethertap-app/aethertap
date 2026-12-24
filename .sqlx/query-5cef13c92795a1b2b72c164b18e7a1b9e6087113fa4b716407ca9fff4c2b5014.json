@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO deck_cards (deck_id, board, quantity, scryfall_id, position)\n             VALUES (?, 'tokens', 1, ?, (SELECT COALESCE(MAX(position), -1) + 1 FROM deck_cards WHERE deck_id = ? AND board = 'tokens'))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "5cef13c92795a1b2b72c164b18e7a1b9e6087113fa4b716407ca9fff4c2b5014"
+}

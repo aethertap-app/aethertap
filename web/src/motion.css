@@ -1,0 +1,493 @@
+/*
+ * Aethertap's motion. Tapping always turns right: upright is rotate(-90deg), tapped is rotate(0).
+ * Reduced motion: nothing turns or travels; fades and colour changes only.
+ */
+:root {
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-pop: cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+
+/* The mark with its parts apart (MotionMark). */
+.motion-mark {
+  overflow: visible;
+}
+.motion-mark .card,
+.motion-mark .ring {
+  transform-box: view-box;
+  transform-origin: 128px 128px;
+}
+.motion-mark .star {
+  fill: var(--color-ink);
+}
+.motion-mark .dot {
+  fill: var(--color-ink);
+}
+.motion-mark .star,
+.motion-mark .star path,
+.motion-mark .dot {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+/* Tap loader: tap right, hold, untap; the stars glow orange in turn N, E, S, W. 2.4 s a loop. */
+.mark-loader .card {
+  animation: mark-tap 2.4s var(--ease-out) infinite;
+}
+.mark-loader .star {
+  animation: mark-glow 2.4s ease-in-out infinite;
+  animation-delay: calc(var(--i) * 0.12s);
+}
+@keyframes mark-tap {
+  0% {
+    transform: rotate(-90deg);
+  }
+  30%,
+  70% {
+    transform: rotate(0);
+  }
+  100% {
+    transform: rotate(-90deg);
+  }
+}
+@keyframes mark-glow {
+  0%,
+  12%,
+  48%,
+  100% {
+    transform: scale(1);
+    fill: var(--color-ink);
+  }
+  24% {
+    transform: scale(1.22);
+    fill: var(--color-highlight);
+  }
+}
+
+/* Loading: the words under the loader slide in as the name does in Reveal, then the stars' orange
+   light passes through them letter by letter, on the loader's own 2.4 s. A short wait shows
+   nothing, so a page that opens at once does not flash the mark. */
+.loading-in {
+  animation: mark-fade 0.3s ease 0.15s both;
+}
+.loading-words {
+  animation: mark-slide 0.55s var(--ease-out) 0.15s both;
+}
+.loading-words span {
+  white-space: pre;
+  animation: words-glow 2.4s ease-in-out infinite;
+  animation-delay: calc(0.3s + var(--i) * 0.05s);
+}
+@keyframes words-glow {
+  0%,
+  36%,
+  100% {
+    color: inherit;
+  }
+  14% {
+    color: var(--color-highlight);
+  }
+}
+
+/* A card's name in a story while its card is looked up: the same light passes through the name, then
+   rests, on the loader's 2.4 s. One moving ground cut to the letters, not a span a letter: a story can
+   hold a hundred names. */
+.name-wait {
+  color: transparent;
+  background: linear-gradient(100deg, var(--color-ink) 40%, var(--color-highlight) 50%, var(--color-ink) 60%) 100% 0 /
+    300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: name-light 2.4s ease-in-out infinite;
+}
+@keyframes name-light {
+  60%,
+  100% {
+    background-position: 0 0;
+  }
+}
+/* The name settles into its link. */
+.name-came > button {
+  animation: name-came 0.5s ease-out;
+}
+@keyframes name-came {
+  from {
+    color: var(--color-ink);
+    text-decoration-color: transparent;
+  }
+}
+
+/* Small loader: the card alone, the same tap. */
+.small-loader rect {
+  transform-box: view-box;
+  transform-origin: 12px 12px;
+  animation: mark-tap 2.4s var(--ease-out) infinite;
+}
+
+/* Reveal, the first sign-in: the card appears upright and taps right, the ring blooms, the stars
+   fly out, the dots fade in, the stars glow orange once in turn, and the name slides in. */
+.mark-reveal .card {
+  animation: mark-reveal 1s var(--ease-out) both;
+}
+.mark-reveal .ring {
+  animation: mark-bloom 0.55s var(--ease-out) 0.8s both;
+}
+.mark-reveal .star {
+  animation:
+    mark-fly 0.6s var(--ease-pop) both,
+    mark-flare 0.7s ease-in-out both;
+  animation-delay: calc(0.85s + var(--i) * 0.07s), calc(1.5s + var(--i) * 0.12s);
+}
+.mark-reveal .star path {
+  animation: mark-swell 0.7s ease-in-out both;
+  animation-delay: calc(1.5s + var(--i) * 0.12s);
+}
+.mark-reveal .dot {
+  animation: mark-fade 0.3s ease both;
+  animation-delay: calc(1.25s + var(--i) * 0.05s);
+}
+.reveal-word {
+  animation: mark-slide 0.55s var(--ease-out) 1.6s both;
+}
+@keyframes mark-reveal {
+  0% {
+    opacity: 0;
+    transform: scale(0.6) rotate(-90deg);
+  }
+  35% {
+    opacity: 1;
+    transform: scale(1) rotate(-90deg);
+  }
+  55% {
+    transform: rotate(-90deg);
+  }
+  90%,
+  100% {
+    opacity: 1;
+    transform: rotate(0);
+  }
+}
+@keyframes mark-bloom {
+  from {
+    opacity: 0;
+    transform: scale(0.55);
+  }
+}
+@keyframes mark-fly {
+  from {
+    opacity: 0;
+    transform: translate(var(--fx), var(--fy)) scale(0.4);
+  }
+}
+@keyframes mark-flare {
+  0%,
+  100% {
+    fill: var(--color-ink);
+  }
+  40% {
+    fill: var(--color-highlight);
+  }
+}
+@keyframes mark-swell {
+  40% {
+    transform: scale(1.22);
+  }
+}
+@keyframes mark-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes mark-fadeout {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes mark-slide {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+}
+@keyframes mark-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+/* The Reveal screen fades away once the name is in, then the app shows. */
+.reveal-screen {
+  animation: mark-fadeout 0.4s ease 2.4s both;
+}
+
+/* Busy buttons: the pressed button shows its job, keeps its width, then says it is done and lights
+   up once with a soft orange edge. Nothing turns left. */
+.busy-button {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+.busy-button[aria-busy='true'] {
+  cursor: progress;
+}
+.busy-button[data-state='done'] {
+  animation: busy-lit 1.4s ease-out;
+}
+.lit {
+  animation: busy-lit 1.4s ease-out;
+}
+@keyframes busy-lit {
+  0% {
+    border-color: var(--color-highlight);
+    box-shadow:
+      0 0 0 1px rgb(from var(--color-chart) r g b / 0.55),
+      0 0 18px rgb(from var(--color-chart) r g b / 0.32);
+  }
+  100% {
+    box-shadow:
+      0 0 0 1px rgb(from var(--color-chart) r g b / 0),
+      0 0 18px rgb(from var(--color-chart) r g b / 0);
+  }
+}
+/* The orange star that glints in: on a done button, and wherever "it worked" (Glint). */
+.busy-ok,
+.glint-star {
+  display: inline-block;
+  width: 0.875rem;
+  height: 0.875rem;
+  flex: none;
+  background: var(--color-highlight);
+  clip-path: polygon(50% 0, 61% 39%, 100% 50%, 61% 61%, 50% 100%, 39% 61%, 0 50%, 39% 39%);
+  animation: glint 0.55s var(--ease-pop);
+}
+@keyframes glint {
+  from {
+    transform: scale(0.6) rotate(-45deg);
+  }
+}
+/* Untap, the one busy look: the button's card taps right and back, 1.2 s a loop. */
+.tap-icon rect,
+.busy-card rect {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  transform-box: view-box;
+  transform-origin: 12px 12px;
+  transform: rotate(-90deg);
+  transition:
+    transform 0.4s var(--ease-pop),
+    fill 0.2s,
+    stroke 0.2s;
+}
+.busy-card {
+  width: 1.125rem;
+  height: 1.125rem;
+  overflow: visible;
+}
+.busy-button[data-state='busy'] .busy-card rect {
+  animation: busy-untap 1.2s var(--ease-pop) infinite;
+}
+@keyframes busy-untap {
+  0%,
+  100% {
+    transform: rotate(-90deg);
+  }
+  40%,
+  60% {
+    transform: rotate(0);
+  }
+}
+[aria-pressed='true'] .tap-icon rect {
+  transform: rotate(0);
+  fill: var(--color-accent);
+  stroke: var(--color-accent);
+}
+
+/* Deal: a grid's cards are dealt from the top-left corner (dealFrom sets --dx, --dy), each settling straight, 55 ms apart.
+   On the element's arrival only: a refetch keeps the same elements, so nothing deals again. */
+.deal {
+  animation: deal 0.5s var(--ease-out) both;
+  animation-delay: calc(var(--i, 0) * 55ms + 80ms);
+}
+@keyframes deal {
+  from {
+    opacity: 0;
+    transform: translate(calc(var(--dx, 20) * -1px), calc(var(--dy, 20) * -1px)) rotate(-12deg) scale(0.9);
+  }
+}
+/* Sides arriving: yours from the left, theirs from the right. */
+.in-left {
+  animation: in-side 0.45s var(--ease-out) both;
+  --from: -30px;
+}
+.in-right {
+  animation: in-side 0.45s var(--ease-out) both;
+  --from: 30px;
+}
+@keyframes in-side {
+  from {
+    opacity: 0;
+    transform: translateX(var(--from));
+  }
+}
+/* A count that changes rolls the way it went. */
+.roll-up {
+  display: inline-block;
+  animation: roll 0.25s var(--ease-out);
+  --from: 80%;
+}
+.roll-down {
+  display: inline-block;
+  animation: roll 0.25s var(--ease-out);
+  --from: -80%;
+}
+@keyframes roll {
+  from {
+    opacity: 0;
+    transform: translateY(var(--from));
+  }
+}
+/* The tick bar rises from the bottom with the first tick. */
+.tick-bar {
+  animation: tick-bar 0.35s var(--ease-pop) both;
+}
+@keyframes tick-bar {
+  from {
+    opacity: 0;
+    translate: 0 120%;
+  }
+}
+/* A board a card is dragged over lights up violet. */
+.board-glow {
+  border-radius: 0.75rem;
+  transition:
+    box-shadow 0.2s,
+    outline-color 0.2s;
+  outline: 1px solid transparent;
+}
+.board-glow[data-over] {
+  outline-color: var(--color-accent);
+  box-shadow: 0 0 16px rgb(from var(--color-accent) r g b / 0.28);
+}
+
+/* Live preview: a print's sheet glides to a changed layout, 0.4 s; guides and marks fade in. */
+.glide {
+  transition-property: transform, x, y, width, height, left, top;
+  transition-duration: 0.4s;
+  transition-timing-function: var(--ease-out);
+}
+.fade-in {
+  animation: mark-fade 0.3s both;
+}
+/* A row that arrives drops in from above (print queue). */
+.popin {
+  animation: popin 0.4s var(--ease-out) both;
+}
+@keyframes popin {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+
+/* New game: the seats are dealt out from the middle of the table, one after another. */
+.seat-deal {
+  animation: seat-deal 0.5s var(--ease-out) both;
+  animation-delay: calc(var(--i, 0) * 90ms);
+}
+@keyframes seat-deal {
+  from {
+    opacity: 0;
+    transform: rotate(-12deg) scale(0.6);
+  }
+}
+/* Claim a seat: the player's colour fills the tile outward from the Profile button. */
+.claim-fill {
+  animation: claim-fill 0.55s var(--ease-out);
+}
+@keyframes claim-fill {
+  from {
+    clip-path: circle(0 at 50% 85%);
+  }
+  to {
+    clip-path: circle(150% at 50% 85%);
+  }
+}
+/* The card dialog grows out of the card that was clicked (--cx, --cy: where, in the viewport). */
+.grow-from {
+  transform-origin: calc(50% + var(--cx, 50vw) - 50vw) calc(50% + var(--cy, 50vh) - 50vh);
+  --tw-enter-scale: 0.2;
+  --tw-exit-scale: 0.2;
+}
+
+@keyframes name-breathe {
+  50% {
+    color: var(--color-highlight);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mark-loader .card,
+  .small-loader rect {
+    animation: none;
+  }
+  .mark-loader .star {
+    animation: mark-breathe 3.2s ease-in-out infinite;
+    animation-delay: calc(var(--i) * 0.4s);
+  }
+  .loading-words {
+    animation-name: mark-fade;
+  }
+  .name-wait {
+    color: inherit;
+    background: none;
+    animation: name-breathe 3.2s ease-in-out infinite;
+  }
+  .small-loader {
+    animation: mark-breathe 1.6s ease-in-out infinite;
+  }
+  .mark-reveal *,
+  .reveal-word {
+    animation-name: mark-fade !important;
+    transform: none !important;
+  }
+  .tap-icon rect,
+  .busy-card rect {
+    transition:
+      fill 0.2s,
+      stroke 0.2s;
+    transform: rotate(0);
+  }
+  .busy-button[data-state='busy'] .busy-card {
+    animation: mark-breathe 1.6s ease-in-out infinite;
+  }
+  .busy-button[data-state='busy'] .busy-card rect {
+    animation: none;
+  }
+  .busy-ok,
+  .glint-star {
+    animation: mark-fade 0.3s both;
+  }
+  .glide {
+    transition: none;
+  }
+  .seat-deal,
+  .popin,
+  .deal,
+  .in-left,
+  .in-right,
+  .tick-bar {
+    animation-name: mark-fade;
+  }
+  .roll-up,
+  .roll-down,
+  .claim-fill {
+    animation: none;
+  }
+  .grow-from {
+    --tw-enter-scale: 1;
+    --tw-exit-scale: 1;
+  }
+}

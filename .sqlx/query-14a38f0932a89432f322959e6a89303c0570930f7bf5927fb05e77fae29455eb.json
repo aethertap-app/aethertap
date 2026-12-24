@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO sessions (token_hash, user_id, created_at, refreshed_at, expires_at, totp_due)\n           SELECT ?, u.id, ?, ?, ?, u.totp_secret IS NULL AND EXISTS (\n                      SELECT 1 FROM settings WHERE key = 'require_totp' AND value = 'true'\n                  )\n             FROM users u WHERE u.id = ?\n           RETURNING totp_due AS \"totp_due: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "totp_due: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "totp_due"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "14a38f0932a89432f322959e6a89303c0570930f7bf5927fb05e77fae29455eb"
+}

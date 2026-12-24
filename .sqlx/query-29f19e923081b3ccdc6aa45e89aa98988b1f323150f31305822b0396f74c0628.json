@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT host FROM games WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "host",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "games",
+            "name": "host"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "29f19e923081b3ccdc6aa45e89aa98988b1f323150f31305822b0396f74c0628"
+}
