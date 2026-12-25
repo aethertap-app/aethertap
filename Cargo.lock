@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "aethertap"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "aethertap-print",
  "argon2",
@@ -97,7 +97,7 @@ dependencies = [
 
 [[package]]
 name = "aethertap-print"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "fast_image_resize",
  "hex",
@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "aethertap-print-wasm"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "aethertap-print",
  "serde",
