@@ -685,7 +685,7 @@ async fn the_oldest_goes_past_the_count_and_a_failure_deletes_nothing() {
     instance.make_now(&admin).await;
     let names = instance.backup_names();
     assert_eq!(names.len(), 1, "{names:?}");
-    assert!(names[0].starts_with("aethertap-2026"), "{names:?}");
+    assert_ne!(names[0], "aethertap-20200101-000000.backup", "{names:?}");
 
     // A failure: the working folder cannot be made, so the run refuses, and the file stays.
     std::fs::write(dir.join("work-backup"), b"blocked").unwrap();

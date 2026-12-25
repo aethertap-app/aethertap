@@ -1,5 +1,7 @@
 //! The built interface, inside the binary, so one file is all there is to ship.
 
+use std::borrow::Cow;
+
 use axum::http::{HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use rust_embed::Embed;
@@ -23,20 +25,16 @@ pub async fn serve(uri: Uri) -> Response {
         } else {
             "no-cache"
         };
-        return file_response(file.data.into_owned(), mime.as_ref(), cache);
+        return file_response(file.data, mime.as_ref(), cache);
     }
     // Any other address is a page of the interface; it routes itself.
     match Assets::get("index.html") {
-        Some(index) => file_response(
-            index.data.into_owned(),
-            "text/html; charset=utf-8",
-            "no-cache",
-        ),
+        Some(index) => file_response(index.data, "text/html; charset=utf-8", "no-cache"),
         None => (StatusCode::NOT_FOUND, "Interface not built").into_response(),
     }
 }
 
-fn file_response(body: Vec<u8>, mime: &str, cache: &'static str) -> Response {
+fn file_response(body: Cow<'static, [u8]>, mime: &str, cache: &'static str) -> Response {
     let mut response = body.into_response();
     let h = response.headers_mut();
     if let Ok(v) = HeaderValue::from_str(mime) {

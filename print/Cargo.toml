@@ -1,6 +1,6 @@
 [package]
 name = "aethertap-print"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 publish = false
 license = "AGPL-3.0-only"

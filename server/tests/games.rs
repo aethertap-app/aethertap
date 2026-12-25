@@ -1592,6 +1592,42 @@ async fn the_months_and_the_run_count_over_the_games_as_they_ended() {
     assert_eq!(gus_stats["streak"], json!({ "kind": "win", "count": 1 }));
 }
 #[tokio::test]
+async fn january_and_february_count_in_their_own_year() {
+    let instance = Instance::new().await;
+    let admin = instance.sign_in().await;
+    // Four moments: the last of 2024, the first of 2025, the last of February and the first of
+    // March. Each game counts in the month it ended in; January and February stay in their own
+    // year, not the one before.
+    for (device_id, ended) in [
+        ("year-1", 1_735_689_599),
+        ("year-2", 1_735_689_600),
+        ("year-3", 1_740_700_800),
+        ("year-4", 1_740_787_200),
+    ] {
+        let body = game_at(
+            device_id,
+            Some(0),
+            ended - 3_600,
+            ended,
+            10,
+            None,
+            &[seat(Some(1), false, "admin"), seat(None, true, "Bren")],
+        );
+        assert_eq!(post_game(&instance, &admin, &body).await, StatusCode::OK);
+    }
+    let res = instance.send(get("/api/games/stats", Some(&admin))).await;
+    let stats: Value = serde_json::from_str(&text(res).await).unwrap();
+    assert_eq!(
+        stats["by_month"],
+        json!([
+            { "month": "2024-12", "games": 1, "wins": 1 },
+            { "month": "2025-01", "games": 1, "wins": 1 },
+            { "month": "2025-02", "games": 1, "wins": 1 },
+            { "month": "2025-03", "games": 1, "wins": 1 },
+        ])
+    );
+}
+#[tokio::test]
 async fn a_newest_game_drawn_leaves_no_run() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
