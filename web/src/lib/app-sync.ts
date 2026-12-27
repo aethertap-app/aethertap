@@ -5,7 +5,7 @@ import { useEffect } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { toast } from 'sonner'
 
-import { queryClient } from '@/lib/api'
+import { queryClient, sessionEnded } from '@/lib/api'
 import { inApp, onApp, takeOpening, useApp, type AppState } from '@/lib/app'
 import { closeTop } from '@/lib/back'
 
@@ -22,6 +22,9 @@ export function followApp() {
       queryClient.clear()
       return
     }
+    // The session ended while changes waited: the last user's data leaves the memory, and the
+    // page asks again who is signed in, which shows the sign-in screen.
+    if (now.ended && !before.ended) void sessionEnded()
     if (now.refused && now.refused !== before.refused) toast.error(now.refused)
     if (isBehind(now, before)) void queryClient.invalidateQueries()
   })

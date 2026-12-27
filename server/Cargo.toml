@@ -1,6 +1,6 @@
 [package]
 name = "aethertap"
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 publish = false
 license = "AGPL-3.0-only"
@@ -8,7 +8,7 @@ license = "AGPL-3.0-only"
 [dependencies]
 aethertap-print = { path = "../print", features = ["openapi"] }
 argon2 = "=0.6.0"
-axum = { version = "=0.8.9", features = ["macros"] }
+axum = "=0.8.9"
 base64 = "=0.22.1"
 chacha20poly1305 = "=0.11.0"
 feed-rs = "=3.1.0"
@@ -19,10 +19,12 @@ htmd = "=0.7.0"
 hyper = { version = "=1.13.0", features = ["http1", "server"] }
 hyper-util = { version = "=0.1.21", features = ["http1", "server", "server-graceful", "service", "tokio"] }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+# The zone data is built in: the Docker image has no zone files to read.
+jiff = { version = "=1.1.0", default-features = false, features = ["std", "tzdb-bundle-always"] }
 mime_guess = "=2.0.5"
 qrcode = { version = "=0.15.0", default-features = false, features = ["std", "svg"] }
 rand = "=0.10.4"
-reqwest = { version = "=0.13.5", default-features = false, features = ["gzip", "http2", "json", "query", "rustls", "stream"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["gzip", "http2", "json", "rustls"] }
 rust-embed = "=8.14.0"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
@@ -32,13 +34,13 @@ sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-toki
 thiserror = "=2.0.21"
 tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "sync", "time"] }
 tokio-util = { version = "=0.7.20", features = ["io"] }
-tower-http = { version = "=0.6.11", features = ["timeout"] }
+tower-http = { version = "=0.6.11", features = ["compression-gzip", "timeout"] }
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "fmt"] }
 utoipa = { version = "=6.0.0", features = ["axum_extras"] }
 utoipa-axum = "=0.3.0"
 webauthn-rs = { version = "=0.6.2", features = ["conditional-ui"] }
-zxcvbn = "3.1.2"
+zxcvbn = "=3.1.2"
 
 [dev-dependencies]
 http-body-util = "=0.1.5"

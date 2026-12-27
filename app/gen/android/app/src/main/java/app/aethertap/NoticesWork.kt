@@ -31,10 +31,20 @@ class NoticesWork(context: Context, params: WorkerParameters) : CoroutineWorker(
         // Nothing to ask without a server and a session; the check stops quietly.
         if (!keeper.api.hasSession) return Result.success()
         for (kind in Notices.on(app)) {
-            val words = keeper.checkNotices(kind) ?: continue
-            tell(kind, words)
+            val check = keeper.checkNotices(kind)
+            if (check.words != null) {
+                tell(kind, check.words)
+            } else if (check.empty) {
+                // The game or print was answered elsewhere: a notice already shown for it goes.
+                cancel(kind)
+            }
         }
         return Result.success()
+    }
+
+    /** One kind's notice goes: nothing waits for it any more. */
+    private fun cancel(kind: String) {
+        tells.cancel(FIRST_ID + Notices.KINDS.indexOf(kind))
     }
 
     /** One kind's notice: on its own channel, and a tap opens the page the kind belongs to. */

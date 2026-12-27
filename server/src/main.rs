@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use aethertap::error::AppError;
 use aethertap::identity::{NAME, VERSION};
-use aethertap::{auth, backups, db, http, images, logs, proxy, serve};
+use aethertap::{auth, backups, db, http, images, logs, outside, proxy, serve};
 
 /// The hourly check's wait.
 const HOUR: u64 = 60 * 60;
@@ -68,7 +68,13 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    logs::init();
+    // The zone is read before the log starts, for the log's own times; a name that is no zone
+    // stops the start, as a wrong proxy address does.
+    if let Err(name) = aethertap::time::init() {
+        eprintln!("TZ: {name} is not a time zone");
+        return ExitCode::FAILURE;
+    }
+    logs::init(aethertap::time::zone().clone());
     let result = match args.command {
         Command::Serve => serve(&args).await,
         Command::ResetAccount => reset(&args).await,
@@ -100,7 +106,7 @@ async fn serve(args: &Args) -> Result<(), String> {
     tokio::spawn(async move {
         loop {
             images::tidy(&tidying.data).await;
-            tidying.outside.tidy().await;
+            tidying.outside.tidy(outside::STORE_CAP).await;
             if let Err(e) = auth::expire_sessions(&tidying.db).await {
                 tracing::warn!("sessions: {e}");
             }

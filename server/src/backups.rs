@@ -19,6 +19,7 @@ use chacha20poly1305::{
     Key, KeyInit, XChaCha20Poly1305, XNonce,
     aead::{Aead, Payload},
 };
+use jiff::{Timestamp, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -51,6 +52,8 @@ pub const RESTORE_BODY_CAP: u64 = SEALED_CAP + 64 * 1024;
 const PLAIN_CAP: u64 = 2 * 1024 * 1024 * 1024;
 const FILE_PREFIX: &str = "aethertap-";
 const FILE_SUFFIX: &str = ".backup";
+/// The date, the clock and the zone's offset in a file's name: `20260701-140000+0200`.
+const STAMP: &str = "%Y%m%d-%H%M%S%z";
 const KEEP_DEFAULT: i64 = 7;
 const KEEP_MIN: i64 = 1;
 const KEEP_MAX: i64 = 365;
@@ -63,14 +66,13 @@ const WRONG: &str = "Wrong passphrase, or the file is damaged";
 const NEWER: &str = "Made by a newer Aethertap. Update this one first";
 const NOT_A_BACKUP: &str = "Not an Aethertap backup";
 /// The tables a copy drops: sessions, devices, what an outside service answered
-/// and when it was paused, live games and their users, and
-/// the news stories with their pictures. `feeds` stays: it is the owner's list, not an answer.
-const DROPPED: [&str; 8] = [
+/// and when it was paused, live games, and the news stories with their pictures.
+/// `feeds` stays: it is the owner's list, not an answer.
+const DROPPED: [&str; 7] = [
     "devices",
     "sessions",
     "outside_cache",
     "source_pauses",
-    "live_game_users",
     "live_games",
     "story_pictures",
     "stories",
@@ -104,76 +106,42 @@ fn nonce_for(bytes: &[u8]) -> AppResult<XNonce> {
     XNonce::try_from(bytes).map_err(|e| AppError::Internal(e.to_string()))
 }
 
-/// The file's name for a moment: the pattern with a UTC timestamp, nothing else ever listed,
-/// read or deleted, so no path can be walked.
+/// The file's name for a moment: the pattern with the moment in the zone, nothing else ever
+/// listed, read or deleted, so no path can be walked.
 fn valid_name(name: &str) -> bool {
     name_time(name).is_some()
 }
 
-fn stamp_name(secs: i64) -> String {
-    let (year, month, day) = civil_from_days(secs.div_euclid(DAY));
-    let within = secs.rem_euclid(DAY);
-    format!(
-        "{FILE_PREFIX}{year:04}{month:02}{day:02}-{:02}{:02}{:02}{FILE_SUFFIX}",
-        within / 3600,
-        within % 3600 / 60,
-        within % 60
-    )
+/// The offset stands in the name, so the hour that comes twice in autumn gives two names.
+fn stamp_name(secs: i64, zone: &TimeZone) -> String {
+    let at = Timestamp::from_second(secs).unwrap_or_default();
+    let stamp = at
+        .to_zoned_datetime(zone.clone())
+        .strftime(STAMP)
+        .to_string();
+    format!("{FILE_PREFIX}{stamp}{FILE_SUFFIX}")
 }
 
-/// The moment a valid name carries, in Unix seconds; `None` for any other name.
+/// The moment a valid name carries, in Unix seconds; `None` for any other name. A name written
+/// before 0.0.3 carries no offset and is in UTC.
 fn name_time(name: &str) -> Option<i64> {
-    let rest = name.strip_prefix(FILE_PREFIX)?.strip_suffix(FILE_SUFFIX)?;
-    let (date, time) = rest.split_once('-')?;
-    let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
-    if !digits(date, 8) || !digits(time, 6) {
-        return None;
-    }
-    let year: i64 = date[..4].parse().ok()?;
-    let month: i64 = date[4..6].parse().ok()?;
-    let day: i64 = date[6..8].parse().ok()?;
-    let hour: i64 = time[..2].parse().ok()?;
-    let minute: i64 = time[2..4].parse().ok()?;
-    let second: i64 = time[4..6].parse().ok()?;
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 59
-    {
-        return None;
-    }
-    Some(days_from_civil(year, month, day) * DAY + hour * 3600 + minute * 60 + second)
-}
-
-/// Days from the Unix epoch to a civil date, after Howard Hinnant's `civil_from_days`.
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = if year >= 0 { year } else { year - 399 } / 400;
-    let year_of_era = year - era * 400;
-    let month_of_era = if month > 2 { month - 3 } else { month + 9 };
-    let day_of_year = (153 * month_of_era + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
-
-/// The civil date of a day count from the Unix epoch, the way back.
-pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let day_of_era = z - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_of_era = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_of_era + 2) / 5 + 1;
-    let month = if month_of_era < 10 {
-        month_of_era + 3
+    let stamp = name.strip_prefix(FILE_PREFIX)?.strip_suffix(FILE_SUFFIX)?;
+    let stamp = if stamp.len() == 15 {
+        format!("{stamp}+0000")
     } else {
-        month_of_era - 9
+        stamp.to_owned()
     };
-    (if month <= 2 { year + 1 } else { year }, month, day)
+    // The length and the signs first: the parser alone would take shorter numbers and spaces.
+    let shaped = stamp.len() == 20
+        && stamp.bytes().enumerate().all(|(i, b)| match i {
+            8 => b == b'-',
+            15 => matches!(b, b'+' | b'-'),
+            _ => b.is_ascii_digit(),
+        });
+    if !shaped {
+        return None;
+    }
+    Some(Timestamp::strptime(STAMP, &stamp).ok()?.as_second())
 }
 
 /// The key Argon2id derives from a passphrase and a salt. CPU work: it runs off the async
@@ -233,15 +201,17 @@ fn seal(gzip: &[u8], salt: &[u8], key: &[u8; KEY_LEN]) -> AppResult<Vec<u8>> {
     Ok(out)
 }
 
-/// Opens a sealed file with the key it was sealed under: the gzip inside, inflated, and refused
-/// past [`PLAIN_CAP`]. Exported for the tests that look at what a backup carries; the server
-/// itself restores through a stream to a file instead.
-pub fn open_sealed(key: &[u8; KEY_LEN], sealed: &[u8]) -> AppResult<Vec<u8>> {
+/// Refuses a file that does not start as a backup does.
+fn check_header(sealed: &[u8]) -> AppResult<()> {
     if sealed.len() < HEADER_LEN + TAG_LEN || &sealed[..MAGIC.len()] != MAGIC {
         return Err(AppError::bad(NOT_A_BACKUP));
     }
-    let cipher = cipher_for(key)?;
-    let gzip = cipher
+    Ok(())
+}
+
+/// The gzip inside a sealed file whose header has been checked.
+fn unseal(key: &[u8; KEY_LEN], sealed: &[u8]) -> AppResult<Vec<u8>> {
+    cipher_for(key)?
         .decrypt(
             &nonce_for(&sealed[MAGIC.len() + SALT_LEN..HEADER_LEN])?,
             Payload {
@@ -249,7 +219,15 @@ pub fn open_sealed(key: &[u8; KEY_LEN], sealed: &[u8]) -> AppResult<Vec<u8>> {
                 aad: &sealed[..MAGIC.len() + SALT_LEN],
             },
         )
-        .map_err(|_| AppError::bad(WRONG))?;
+        .map_err(|_| AppError::bad(WRONG))
+}
+
+/// Opens a sealed file with the key it was sealed under: the gzip inside, inflated, and refused
+/// past [`PLAIN_CAP`]. Exported for the tests that look at what a backup carries; the server
+/// itself restores through a stream to a file instead.
+pub fn open_sealed(key: &[u8; KEY_LEN], sealed: &[u8]) -> AppResult<Vec<u8>> {
+    check_header(sealed)?;
+    let gzip = unseal(key, sealed)?;
     let mut reader = flate2::read::GzDecoder::new(std::io::Cursor::new(gzip));
     let mut out = Vec::new();
     std::io::Read::by_ref(&mut reader)
@@ -362,6 +340,15 @@ fn list(state: &AppState) -> AppResult<Vec<Entry>> {
     Ok(out)
 }
 
+/// Refuses a database that would unpack past the cap a restore keeps. The backup would look
+/// good and the restore would then say the file is damaged, on the day it is needed.
+fn past_plain_cap(plain: u64) -> AppResult<()> {
+    if plain > PLAIN_CAP {
+        return Err(AppError::bad("The database is too large to back up"));
+    }
+    Ok(())
+}
+
 /// One sealed backup now: `VACUUM INTO` a working copy so the live database is never blocked,
 /// drop from the copy what must not or need not travel, `VACUUM INTO` again so no deleted row is
 /// left in its free pages, gzip, seal, and write under a temporary name, sync, rename into
@@ -406,8 +393,9 @@ async fn make(state: &AppState) -> AppResult<()> {
             );
             let mut encoder =
                 flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-            std::io::copy(&mut input, &mut encoder)
+            let plain = std::io::copy(&mut input, &mut encoder)
                 .map_err(|e| AppError::Internal(e.to_string()))?;
+            past_plain_cap(plain)?;
             let gzip = encoder.finish().map_err(|e| AppError::Internal(e.to_string()))?;
             if gzip.len().saturating_add(HEADER_LEN + TAG_LEN)
                 > usize::try_from(SEALED_CAP).unwrap_or(usize::MAX)
@@ -422,7 +410,8 @@ async fn make(state: &AppState) -> AppResult<()> {
         .map_err(|e| AppError::Internal(e.to_string()))??
     };
     // Written under a temporary name, synced, then renamed into place.
-    let name = stamp_name(now());
+    let at = now();
+    let name = stamp_name(at, crate::time::zone());
     let partial = work.0.join("final.partial");
     {
         use tokio::io::AsyncWriteExt;
@@ -441,9 +430,15 @@ async fn make(state: &AppState) -> AppResult<()> {
     tokio::fs::rename(&partial, backups_dir(state).join(&name))
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
-    // Only after a backup succeeds are the oldest past the count deleted.
+    // Only after a backup succeeds are the oldest past the count deleted. A file with a date
+    // later than now, from a clock once wrong, counts for neither the newest nor the kept: it
+    // is left where it is, for the owner to see and delete.
     let keep = usize::try_from(cfg.keep).unwrap_or(usize::MAX);
-    for old in list(state)?.into_iter().skip(keep) {
+    for old in list(state)?
+        .into_iter()
+        .filter(|e| e.created_at <= at)
+        .skip(keep)
+    {
         tokio::fs::remove_file(&old.path)
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
@@ -499,14 +494,17 @@ fn kept_words(e: &AppError) -> String {
 }
 
 /// The hourly check: a backup is due once the newest one is older than a day, and only while a
-/// passphrase is set. A failure is kept and tried again at the next check.
+/// passphrase is set. A failure is kept and tried again at the next check. A file with a date
+/// later than now, from a clock once wrong, is no newest: it would hold the daily backup off
+/// until that date comes, so it is left out of the look.
 pub async fn check(state: &AppState) -> AppResult<()> {
     if load(&state.db).await?.is_none() {
         return Ok(());
     }
-    let due = match list(state)?.first() {
+    let at = now();
+    let due = match list(state)?.into_iter().find(|e| e.created_at <= at) {
         None => true,
-        Some(newest) => now() - newest.created_at >= DAY,
+        Some(newest) => at - newest.created_at >= DAY,
     };
     if due { run(state).await } else { Ok(()) }
 }
@@ -901,23 +899,12 @@ pub async fn restore(
         return Err(AppError::bad(WRONG));
     };
     let sealed = &bytes[line + 1..];
-    if sealed.len() < HEADER_LEN + TAG_LEN || &sealed[..MAGIC.len()] != MAGIC {
-        return Err(AppError::bad(NOT_A_BACKUP));
-    }
+    check_header(sealed)?;
     // The key comes from the passphrase and the salt in the file, so older files open with the
     // passphrase they were made with.
     let salt = sealed[MAGIC.len()..MAGIC.len() + SALT_LEN].to_vec();
     let key = derive_key(&state, passphrase, salt).await?;
-    let cipher = cipher_for(&key)?;
-    let gzip = cipher
-        .decrypt(
-            &nonce_for(&sealed[MAGIC.len() + SALT_LEN..HEADER_LEN])?,
-            Payload {
-                msg: &sealed[HEADER_LEN..],
-                aad: &sealed[..MAGIC.len() + SALT_LEN],
-            },
-        )
-        .map_err(|_| AppError::bad(WRONG))?;
+    let gzip = unseal(&key, sealed)?;
     let work = work_dir(&state, "restore")?;
     let restored = work.0.join(db::FILE_NAME);
     // Inflating writes up to 2 GiB to disk: off the async runtime.
@@ -964,21 +951,31 @@ pub async fn restore(
 mod tests {
     use super::*;
 
+    /// A moment in UTC seconds; the zones are handed in, never set in the environment.
+    fn moment(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> i64 {
+        jiff::civil::datetime(year, month, day, hour, minute, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .unwrap()
+            .timestamp()
+            .as_second()
+    }
+
     #[test]
     fn names_round_trip_and_nothing_else_passes() {
+        let utc = TimeZone::UTC;
         for secs in [0, 1_765_926_000, i64::from(u32::MAX), 86_401] {
-            let name = stamp_name(secs);
+            let name = stamp_name(secs, &utc);
             assert_eq!(name_time(&name), Some(secs), "{name}");
             assert!(valid_name(&name));
         }
         assert_eq!(
-            stamp_name(0),
-            "aethertap-19700101-000000.backup",
-            "the epoch is a UTC midnight"
+            stamp_name(0, &utc),
+            "aethertap-19700101-000000+0000.backup",
+            "the epoch is a midnight, in the zone it is stamped in"
         );
         // A leap day, and the year it belongs to.
-        let name = stamp_name(days_from_civil(2024, 2, 29) * DAY + 43_200);
-        assert_eq!(name, "aethertap-20240229-120000.backup");
+        let name = stamp_name(moment(2024, 2, 29, 12, 0), &utc);
+        assert_eq!(name, "aethertap-20240229-120000+0000.backup");
         for bad in [
             "",
             "notes.txt",
@@ -990,6 +987,10 @@ mod tests {
             "aethertap-202601-000000.backup",
             "aethertap-20260101-000000.backup.backup",
             "Aethertap-20260101-000000.backup",
+            "aethertap-20260101-000000+0199.backup",
+            "aethertap-20260101-000000 0100.backup",
+            "aethertap-20260230-000000+0000.backup",
+            "aethertap-2026011-0000000+0000.backup",
         ] {
             assert!(!valid_name(bad), "{bad}");
             assert_eq!(name_time(bad), None, "{bad}");
@@ -997,9 +998,46 @@ mod tests {
     }
 
     #[test]
+    fn a_backup_name_is_the_zone_s_own_and_back() {
+        let rome = TimeZone::get("Europe/Rome").unwrap();
+        // Summer and winter in Rome.
+        let summer = moment(2026, 7, 1, 12, 0);
+        assert_eq!(
+            stamp_name(summer, &rome),
+            "aethertap-20260701-140000+0200.backup"
+        );
+        assert_eq!(
+            name_time("aethertap-20260701-140000+0200.backup"),
+            Some(summer)
+        );
+        let winter = moment(2026, 1, 15, 12, 0);
+        assert_eq!(
+            stamp_name(winter, &rome),
+            "aethertap-20260115-130000+0100.backup"
+        );
+        assert_eq!(
+            name_time("aethertap-20260115-130000+0100.backup"),
+            Some(winter)
+        );
+        // The hour that comes twice in autumn: the same wall clock, two moments, two names, so
+        // a second backup does not write over the first.
+        let first = moment(2026, 10, 25, 0, 30);
+        let second = moment(2026, 10, 25, 1, 30);
+        let first_name = stamp_name(first, &rome);
+        let second_name = stamp_name(second, &rome);
+        assert_ne!(first_name, second_name);
+        assert_eq!(first_name, "aethertap-20261025-023000+0200.backup");
+        assert_eq!(second_name, "aethertap-20261025-023000+0100.backup");
+        assert_eq!(name_time(&first_name), Some(first));
+        assert_eq!(name_time(&second_name), Some(second));
+        // A name of 0.0.1 carries no offset and is in UTC, whatever the server's zone is now.
+        assert_eq!(name_time("aethertap-20260115-120000.backup"), Some(winter));
+    }
+
+    #[test]
     fn a_sealed_file_opens_with_its_key_alone() {
         let key = [7u8; KEY_LEN];
-        let salt = [3u8; SALT_LEN];
+        let salt: [u8; SALT_LEN] = rand::random();
         let plain = b"the database, as it lies";
         // A sealed file carries gzip, so the test gzips as the server does.
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
@@ -1076,5 +1114,16 @@ mod tests {
         );
         assert_eq!(kept_words(&refused), refused.to_string());
         assert_ne!(kept_words(&refused), "Server error");
+    }
+
+    #[test]
+    fn a_database_past_the_restore_cap_is_refused_at_making() {
+        // The restore refuses a database above the cap once unpacked; the backup refuses it
+        // too, in plain words, rather than sealing a file the restore then says is damaged.
+        assert!(past_plain_cap(PLAIN_CAP).is_ok());
+        let err = past_plain_cap(PLAIN_CAP + 1).unwrap_err();
+        assert_eq!(err.to_string(), "The database is too large to back up");
+        // The refusal is kept as it stands, never as a server error.
+        assert_eq!(kept_words(&err), "The database is too large to back up");
     }
 }

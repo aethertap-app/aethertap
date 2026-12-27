@@ -1,12 +1,13 @@
-/** The games going on, on the Games page: the user's own under Playing now, the first four as cards and the rest as short rows, those with no change for a day last; then everyone else's, to watch. */
+/** The games going on, on the Games page: the user's own, the one changed last large on top and all of them in one list under it; then everyone else's, to watch. Make room, the window New game opens at the limit, shows the same games. */
 
 import { useMutation } from '@tanstack/react-query'
-import { Ellipsis, Eye, Flag, Swords, Trash2 } from 'lucide-react'
+import { CloudOff, DoorOpen, Ellipsis, Eye, Flag, Swords, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { toast } from 'sonner'
 
 import { ArtImg } from '@/components/art-img'
+import { EndGame } from '@/components/end-game'
 import { Box, Segmented } from '@/components/layout'
 import {
   AlertDialog,
@@ -21,16 +22,27 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { Label } from '@/components/ui/label'
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { api, errorText, queryClient, useMe } from '@/lib/api'
 import { CounterGlyph } from '@/lib/counter-glyph'
-import { GAMES, clearGame, commanderText, formatLabel, loadGame, readGame, saveGame } from '@/lib/game'
-import type { GameFormat, SavedGame } from '@/lib/game'
+import { agoText } from '@/lib/dates'
+import { DECK_FILTERS } from '@/lib/decks'
+import { GAMES, clearGame, commanderText, formatLabel, loadGame } from '@/lib/game'
+import type { GameFormat } from '@/lib/game'
 import { GAME_STATS, winRateText } from '@/lib/game-stats'
+import { endLiveGame } from '@/lib/game-sync'
 import { clockText } from '@/lib/game-table'
-import { LIVE_GAMES, arrangeLive, isMine, useLiveGames, type LiveGame, type LiveSeat } from '@/lib/live-games'
+import {
+  LIVE_GAMES,
+  LIVE_GAMES_MAX,
+  atGameLimit,
+  isMine,
+  ordered,
+  useLiveGames,
+  type LiveGame,
+  type LiveSeat,
+} from '@/lib/live-games'
 import { colourHex, seatPalette } from '@/lib/players'
 import { cn } from '@/lib/utils'
 
@@ -43,130 +55,49 @@ interface LiveActions {
   watch: (game: LiveGame) => void
 }
 
-/** The user's own games, then the ones to watch; nothing at all while no game goes on. `brief` is Home's
- * panel: the first two of their own, to resume; watching, ending and discarding stay on the Games page. */
-export function PlayingNow({ brief = false }: { brief?: boolean }) {
-  const all = useLiveGames().data ?? []
-  const games = all.filter(isMine)
-  const others = all.filter((game) => !isMine(game))
+/** Ending and discarding a game, with the windows that ask first: the same on the Games page and in Make
+ * room. */
+function useCloseGame() {
   const me = useMe()
-  const navigate = useNavigate()
-  const location = useLocation()
   const [ending, setEnding] = useState<LiveGame | null>(null)
   const [discarding, setDiscarding] = useState<LiveGame | null>(null)
-  const now = useClock((brief ? games : all).length > 0)
+  const userId = me.data?.id ?? null
   /** Drops the device's working copy when it was this game, the game now gone from the server. */
   const dropWorkingCopy = (id: string) => {
-    const username = me.data?.username
-    if (username && loadGame(username)?.id === id) clearGame(username)
+    if (userId !== null && loadGame(userId, id) !== null) clearGame(userId, id)
   }
   const end = useMutation({
-    mutationFn: ({ game, winner }: { game: LiveGame; winner: number | null }) =>
-      api<SavedGame>(`/api/games/live/${game.device_id}/end`, { method: 'POST', body: { winner } }),
-    onSuccess: (_saved, { game }) => {
-      setEnding(null)
+    mutationFn: ({ game, winner }: { game: LiveGame; winner: number | null }) => endLiveGame(userId, game, winner),
+    onSuccess: (saved, { game }) => {
+      // Kept on this device alone, the window stays to say so.
+      if (saved !== null) setEnding(null)
       for (const queryKey of [LIVE_GAMES, GAMES, GAME_STATS]) void queryClient.invalidateQueries({ queryKey })
       dropWorkingCopy(game.device_id)
     },
   })
   const discard = useMutation({
-    mutationFn: (game: LiveGame) => api<void>(`/api/games/live/${game.device_id}`, { method: 'DELETE' }),
+    mutationFn: async (game: LiveGame) => {
+      if (game.unsent) {
+        // A game on this device alone: discarding removes its copy.
+        if (userId !== null) clearGame(userId, game.device_id)
+        return
+      }
+      return api<void>(`/api/games/live/${game.device_id}`, { method: 'DELETE' })
+    },
     onSuccess: (_gone, game) => {
       void queryClient.invalidateQueries({ queryKey: LIVE_GAMES })
       dropWorkingCopy(game.device_id)
     },
     onError: (error) => toast.error(errorText(error)),
   })
-  const fromGames = location.pathname === '/games' && !new URLSearchParams(location.search).has('tab')
-  const actions: LiveActions = {
-    watch: (game) => navigate(`/games/watch/${game.device_id}`, { state: { fromGames, host: game.host } }),
-    /** Resumes a game from any device: its full state is fetched at its address, stored here, and
-     * the table opens on it. Pressed on the Games page's Games tab, the table carries the Games
-     * mark, so leaving it steps back over the table instead of piling a second Games on top. */
-    resume: (game) => {
-      const username = me.data?.username
-      if (!username) return
-      void (async () => {
-        try {
-          const full = readGame(await api<unknown>(`/api/games/live/${game.device_id}`))
-          if (full === null) {
-            toast.error('This game is no longer going on')
-            return
-          }
-          saveGame(username, full)
-          navigate(`/games/table/${game.device_id}`, fromGames ? { state: { fromGames: true } } : undefined)
-        } catch (error) {
-          toast.error(errorText(error))
-        }
-      })()
-    },
-    end: (game) => {
-      end.reset()
-      setEnding(game)
-    },
-    discard: setDiscarding,
-  }
-  const { cards, rows, stalledCards, stalledRows } = arrangeLive(games)
-  const stalled = stalledCards.length + stalledRows.length
-  if ((brief ? games : all).length === 0) return null
-  if (brief) {
-    const shown = [...cards, ...rows, ...stalledCards, ...stalledRows].slice(0, 2)
-    return (
-      <Box title="Playing now" icon={Swords} count={games.length}>
-        <div className="divide-y divide-line">
-          {shown.map((game) => (
-            <LiveCard key={game.device_id} game={game} now={now} actions={actions} brief />
-          ))}
-        </div>
-        {games.length > shown.length ? (
-          <Link
-            to="/games"
-            className="flex min-h-11 items-center border-t border-line px-4 text-xs font-medium text-accent-hi hover:underline"
-          >
-            {games.length - shown.length} more on Games
-          </Link>
-        ) : null}
-      </Box>
-    )
-  }
-  return (
+  const windows = (
     <>
-      {games.length > 0 ? (
-        <section aria-label="Playing now" className="space-y-3">
-          <h2 className="flex items-center gap-2 text-lg font-semibold text-ink">
-            <span aria-hidden className="size-2.5 rounded-full bg-good" />
-            Playing now
-            <span className="text-sm text-highlight">{games.length}</span>
-          </h2>
-          {cards.length > 0 ? (
-            <div className="grid gap-3 md:grid-cols-2 md:gap-4 xl:grid-cols-4">
-              {cards.map((game) => (
-                <LiveCard key={game.device_id} game={game} now={now} actions={actions} />
-              ))}
-            </div>
-          ) : null}
-          {rows.length > 0 ? <LiveRows title={`${rows.length} more`} games={rows} now={now} actions={actions} /> : null}
-          {stalled > 0 ? (
-            <>
-              <h3 className="pt-1 text-xs font-medium text-wait">No change for a day · {stalled}</h3>
-              {stalledCards.length > 0 ? (
-                <div className="grid gap-3 md:grid-cols-2 md:gap-4 xl:grid-cols-4">
-                  {stalledCards.map((game) => (
-                    <LiveCard key={game.device_id} game={game} now={now} actions={actions} />
-                  ))}
-                </div>
-              ) : null}
-              {stalledRows.length > 0 ? <LiveRows games={stalledRows} now={now} actions={actions} /> : null}
-            </>
-          ) : null}
-        </section>
-      ) : null}
-      {others.length > 0 ? <SpectateGames games={others} now={now} actions={actions} /> : null}
       <EndWindow
         key={ending?.device_id ?? ''}
         game={ending}
         busy={end.isPending}
         error={end.isError ? errorText(end.error) : null}
+        kept={end.data === null}
         onSave={(winner) => ending && end.mutate({ game: ending, winner })}
         onClose={() => setEnding(null)}
       />
@@ -186,30 +117,104 @@ export function PlayingNow({ brief = false }: { brief?: boolean }) {
       </AlertDialog>
     </>
   )
+  return {
+    end: (game: LiveGame) => {
+      end.reset()
+      setEnding(game)
+    },
+    discard: setDiscarding,
+    windows,
+  }
 }
 
-const FORMATS = [
-  { value: 'all', label: 'All' },
-  { value: 'commander', label: 'Commander' },
-  { value: 'standard', label: 'Standard' },
-] as const
+/** The user's own games, then the ones to watch; nothing at all while no game goes on. `brief` is Home's
+ * panel: the first two of their own, to resume; watching, ending and discarding stay on the Games page. */
+export function PlayingNow({ brief = false }: { brief?: boolean }) {
+  const all = useLiveGames().data ?? []
+  const games = ordered(all.filter(isMine))
+  const others = all.filter((game) => !isMine(game))
+  const navigate = useNavigate()
+  const location = useLocation()
+  const close = useCloseGame()
+  const fromGames = location.pathname === '/games' && !new URLSearchParams(location.search).has('tab')
+  const actions: LiveActions = {
+    watch: (game) => navigate(`/games/watch/${game.device_id}`, { state: { fromGames, host: game.host } }),
+    /** Resumes a game from any device: the table opens at its address, on the device's copy when
+     * it has one and on the server's when it does not. Pressed on the Games page's Games tab, the
+     * table carries the Games mark, so leaving it steps back over the table instead of piling a
+     * second Games on top. */
+    resume: (game) => {
+      navigate(`/games/table/${game.device_id}`, fromGames ? { state: { fromGames: true } } : undefined)
+    },
+    end: close.end,
+    discard: close.discard,
+  }
+  if ((brief ? games : all).length === 0) return null
+  if (brief) {
+    const shown = games.slice(0, 2)
+    return (
+      <Box title="Playing now" icon={Swords} count={games.length}>
+        <div className="divide-y divide-line">
+          {shown.map((game) => (
+            <LiveCard key={game.device_id} game={game} resume={actions.resume} />
+          ))}
+        </div>
+        {games.length > shown.length ? (
+          <Link
+            to="/games"
+            className="flex min-h-11 items-center border-t border-line px-4 text-xs font-medium text-accent-hi hover:underline"
+          >
+            {games.length - shown.length} more on Games
+          </Link>
+        ) : null}
+      </Box>
+    )
+  }
+  const latest = games[0]
+  return (
+    <>
+      {latest ? (
+        <section aria-label="Playing now" className="space-y-4 md:space-y-6">
+          <LargeGame game={latest} actions={actions} />
+          <Card className="gap-0 overflow-hidden py-0 shadow-raised">
+            <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line bg-raised/40 px-4 py-2.5">
+              <h2 className="flex items-center gap-2 text-lg font-semibold text-ink">
+                <span aria-hidden className="size-2.5 rounded-full bg-good" />
+                Playing now
+                <span className="text-sm text-highlight">{games.length}</span>
+              </h2>
+              <GameCount hosted={games.filter((game) => game.is_host).length} />
+            </div>
+            <ul className="divide-y divide-line">
+              {games.map((game) => (
+                <LiveRow key={game.device_id} game={game} actions={actions} />
+              ))}
+            </ul>
+          </Card>
+        </section>
+      ) : null}
+      {others.length > 0 ? <SpectateGames games={others} actions={actions} /> : null}
+      {close.windows}
+    </>
+  )
+}
 
 /** Other people's games, to watch: about six rows, the rest scrolling inside the box, so many games never
  * push the page's own content away. */
-function SpectateGames({ games, now, actions }: { games: LiveGame[]; now: number; actions: LiveActions }) {
-  const [format, setFormat] = useState<(typeof FORMATS)[number]['value']>('all')
+function SpectateGames({ games, actions }: { games: LiveGame[]; actions: LiveActions }) {
+  const [format, setFormat] = useState<(typeof DECK_FILTERS)[number]['value']>('all')
   const shown = format === 'all' ? games : games.filter((game) => game.format === format)
   return (
     <Box
       title="Spectate games"
       icon={Eye}
       count={games.length}
-      aside={<Segmented label="Format" value={format} options={FORMATS} onChange={setFormat} />}
+      aside={<Segmented label="Format" value={format} options={DECK_FILTERS} onChange={setFormat} />}
     >
       {shown.length > 0 ? (
         <ul className="max-h-[27rem] divide-y divide-line overflow-y-auto lg:max-h-[21.5rem]">
           {shown.map((game) => (
-            <LiveRow key={game.device_id} game={game} now={now} actions={actions} />
+            <LiveRow key={game.device_id} game={game} actions={actions} />
           ))}
         </ul>
       ) : (
@@ -219,83 +224,148 @@ function SpectateGames({ games, now, actions }: { games: LiveGame[]; now: number
   )
 }
 
-/** The moment now, ticking each second while a game goes on, so the lengths run. */
-function useClock(on: boolean) {
+/** The running clock: the game's length as text, holding its own second, so a card or a row draws
+ * the time alone and nothing beside it redraws each second. */
+export function GameClock({ startedAt }: { startedAt: number }) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
-    if (!on) return
     const id = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(id)
-  }, [on])
-  return now
+  }, [])
+  return <>{clockText(startedAt, now)}</>
 }
 
 /** A game's line: its format, how long it has gone on, its turn and, where there is room, who is to
- * play. */
-function liveLine(game: LiveGame, now: number, whose: boolean) {
-  const line = `${formatLabel(game.format as GameFormat)} · ${clockText(game.started_at, now)} · Turn ${game.turn}`
+ * play. The clock holds its own second, so the line draws around it. */
+function LiveLine({ game, whose }: { game: LiveGame; whose: boolean }) {
   const name = game.seats[game.active]?.name
-  return whose && name ? `${line} · ${name} to play` : line
+  return (
+    <>
+      {formatLabel(game.format as GameFormat)} · <GameClock startedAt={game.started_at} /> · Turn {game.turn}
+      {whose && name ? ` · ${name} to play` : ''}
+    </>
+  )
 }
 
-/** One game going on as a card: its line, its host, and every seat as a tile. The host resumes it
- * from any device; the host or an admin ends it, keeping it, or discards it. */
-function LiveCard({
-  game,
-  now,
-  actions,
-  brief = false,
-}: {
-  game: LiveGame
-  now: number
-  actions: LiveActions
-  /** Inside Home's panel, which draws the box: only Resume is offered. */
-  brief?: boolean
-}) {
+/** Marks a game whose last changes the server does not have yet. */
+function NotSent() {
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap text-wait">
+      <CloudOff className="size-3.5" aria-hidden />
+      Not sent yet
+    </span>
+  )
+}
+
+/** How many games the user hosts, as a bar of ten, amber for each one past it. */
+function GameCount({ hosted }: { hosted: number }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <div aria-hidden className="flex flex-wrap gap-1">
+        {Array.from({ length: Math.max(LIVE_GAMES_MAX, hosted) }, (_, i) => (
+          <span
+            key={i}
+            className={cn(
+              'h-2 w-4 rounded-[3px] md:w-5.5',
+              i >= hosted ? 'bg-line' : i < LIVE_GAMES_MAX ? 'bg-accent' : 'bg-wait',
+            )}
+          />
+        ))}
+      </div>
+      <span className={cn('text-xs font-medium', hosted > LIVE_GAMES_MAX ? 'text-wait' : 'text-ink-dim')}>
+        {hosted} of {LIVE_GAMES_MAX}
+      </span>
+    </div>
+  )
+}
+
+/** The game changed last, large: whose turn it is, every seat as a tile and what can be done with it. The
+ * host resumes it from any device; the host or an admin ends it, keeping it, or discards it. */
+function LargeGame({ game, actions }: { game: LiveGame; actions: LiveActions }) {
+  const name = game.seats[game.active]?.name
+  return (
+    <Card className="min-w-0 gap-4 p-3.5 shadow-raised md:p-5">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="min-w-50 grow space-y-1">
+          <p className="text-lg font-semibold text-ink md:text-xl">
+            Turn {game.turn}
+            {name ? `, ${name} to play` : ''}
+          </p>
+          <p className="text-xs text-ink-dim">
+            {formatLabel(game.format as GameFormat)} · <GameClock startedAt={game.started_at} />
+            {game.is_host ? '' : ` · Hosted by ${game.host}`}
+          </p>
+          {game.pending || game.unsent ? <NotSent /> : null}
+        </div>
+        {game.is_host || game.can_close ? (
+          <div className="flex gap-2 max-md:w-full">
+            {game.is_host ? (
+              <Button className="min-h-11 grow px-7" onClick={() => actions.resume(game)}>
+                Resume
+              </Button>
+            ) : null}
+            {game.can_close ? <CloseButtons game={game} actions={actions} /> : null}
+          </div>
+        ) : null}
+      </div>
+      <SeatTiles game={game} large className="grid-cols-2 gap-2.5 lg:grid-cols-4" />
+    </Card>
+  )
+}
+
+function CloseButtons({ game, actions }: { game: LiveGame; actions: Pick<LiveActions, 'end' | 'discard'> }) {
+  return (
+    <>
+      <Button variant="outline" className="min-h-11 px-3.5" onClick={() => actions.end(game)}>
+        End
+      </Button>
+      <Button
+        variant="outline"
+        className="min-h-11 px-3.5 text-bad hover:text-bad"
+        onClick={() => actions.discard(game)}
+      >
+        Discard
+      </Button>
+    </>
+  )
+}
+
+function SeatTiles({ game, large = false, className }: { game: LiveGame; large?: boolean; className: string }) {
   // The seats' colours spread against each other, so no two tiles at the table sit close in hue.
   const palette = seatPalette(game.seats)
   return (
-    <Card className={cn('min-w-0 gap-3 p-3.5', brief ? 'rounded-none border-0' : 'shadow-raised')}>
+    <ul className={cn('grid grow content-start', className)}>
+      {game.seats.map((seat, i) => (
+        <SeatTile
+          key={i}
+          seat={seat}
+          colour={palette[i] ?? colourHex(seat.colour)}
+          active={i === game.active}
+          large={large}
+        />
+      ))}
+    </ul>
+  )
+}
+
+/** One game in Home's panel, which draws the box: its line, its seats and Resume. */
+function LiveCard({ game, resume }: { game: LiveGame; resume: (game: LiveGame) => void }) {
+  return (
+    <div className="min-w-0 space-y-3 p-3.5">
       <div className="text-xs">
-        <p className="text-ink-dim">{liveLine(game, now, true)}</p>
+        <p className="text-ink-dim">
+          <LiveLine game={game} whose />
+        </p>
         <p className="text-ink-faint">{game.is_host ? 'You host it' : `Hosted by ${game.host}`}</p>
+        {game.pending || game.unsent ? <NotSent /> : null}
       </div>
-      <ul className={cn('grid grow grid-cols-2 content-start gap-1.5', brief && 'md:max-xl:grid-cols-4')}>
-        {game.seats.map((seat, i) => (
-          <SeatTile key={i} seat={seat} colour={palette[i] ?? colourHex(seat.colour)} active={i === game.active} />
-        ))}
-      </ul>
-      {game.is_host || (game.can_close && !brief) ? (
-        <div className="flex flex-wrap gap-1.5 2xl:gap-2">
-          {game.is_host ? (
-            <Button className="grow px-2 pointer-coarse:min-h-11" onClick={() => actions.resume(game)}>
-              Resume
-            </Button>
-          ) : null}
-          {game.can_close && !brief ? (
-            <>
-              <Button
-                variant="outline"
-                className={cn('px-2.5 2xl:px-3 pointer-coarse:min-h-11', !game.is_host && 'grow')}
-                onClick={() => actions.end(game)}
-              >
-                End
-              </Button>
-              <Button
-                variant="outline"
-                className={cn(
-                  'px-2.5 text-bad hover:text-bad 2xl:px-3 pointer-coarse:min-h-11',
-                  !game.is_host && 'grow',
-                )}
-                onClick={() => actions.discard(game)}
-              >
-                Discard
-              </Button>
-            </>
-          ) : null}
-        </div>
+      <SeatTiles game={game} className="grid-cols-2 gap-1.5 md:max-xl:grid-cols-4" />
+      {game.is_host ? (
+        <Button className="w-full pointer-coarse:min-h-11" onClick={() => resume(game)}>
+          Resume
+        </Button>
       ) : null}
-    </Card>
+    </div>
   )
 }
 
@@ -304,7 +374,17 @@ function LiveCard({
  * in the tile's top corner with the user's win percentage and, under the tile, the commander's name
  * and the record as "12 W / 5 L". The commander's art fills the tile, darkened so the words read,
  * and grey once the player is out. */
-function SeatTile({ seat, colour, active }: { seat: LiveSeat; colour: string; active: boolean }) {
+function SeatTile({
+  seat,
+  colour,
+  active,
+  large,
+}: {
+  seat: LiveSeat
+  colour: string
+  active: boolean
+  large: boolean
+}) {
   const counters = seat.counters.filter((c) => c.value > 0)
   const commanders = commanderText(seat.commanders)
   // A user with saved games carries their record; a guest, an unclaimed seat, or one with none
@@ -326,7 +406,7 @@ function SeatTile({ seat, colour, active }: { seat: LiveSeat; colour: string; ac
           </span>
         ) : null}
         <span aria-hidden className={cn('absolute inset-0 -z-10', seat.art ? 'bg-surface/62' : 'bg-surface/75')} />
-        <div className="flex h-full min-h-14 flex-col gap-0.5 px-2 py-1.5">
+        <div className={cn('flex h-full min-h-14 flex-col', large ? 'gap-2.5 px-3.5 py-3' : 'gap-0.5 px-2 py-1.5')}>
           <div className="flex items-center gap-1">
             <span className="min-w-0 grow truncate text-xs font-semibold text-ink">{seat.name}</span>
             {seat.out ? (
@@ -342,7 +422,11 @@ function SeatTile({ seat, colour, active }: { seat: LiveSeat; colour: string; ac
           </div>
           <div className="flex flex-wrap items-end justify-between gap-x-2">
             <span
-              className={cn('text-2xl leading-none font-bold', seat.out ? 'text-ink-dim line-through' : 'text-ink')}
+              className={cn(
+                'leading-none font-bold',
+                large ? 'text-[2.75rem]' : 'text-2xl',
+                seat.out ? 'text-ink-dim line-through' : 'text-ink',
+              )}
             >
               {seat.life}
             </span>
@@ -378,74 +462,40 @@ function SeatTile({ seat, colour, active }: { seat: LiveSeat; colour: string; ac
   )
 }
 
-/** The games past the third, one short row each: no art, the seats as chips. */
-function LiveRows({
-  title,
-  games,
-  now,
-  actions,
-}: {
-  title?: string
-  games: LiveGame[]
-  now: number
-  actions: LiveActions
-}) {
-  return (
-    <Card className="gap-0 overflow-hidden py-0 shadow-raised">
-      {title ? (
-        <h3 className="border-b border-line bg-raised/40 px-4 py-2 text-xs font-medium text-ink-dim">{title}</h3>
-      ) : null}
-      <ul className="divide-y divide-line">
-        {games.map((game) => (
-          <LiveRow key={game.device_id} game={game} now={now} actions={actions} />
-        ))}
-      </ul>
-    </Card>
-  )
-}
-
-function LiveRow({ game, now, actions }: { game: LiveGame; now: number; actions: LiveActions }) {
-  const palette = seatPalette(game.seats)
-  const host = game.is_host ? 'You host it' : `Hosted by ${game.host}`
+/** One game as a row: its line, its seats as chips, and what can be done with it. The user's own say when they
+ * last changed; the ones to watch say whose they are. */
+function LiveRow({ game, actions }: { game: LiveGame; actions: LiveActions }) {
+  const mine = isMine(game)
+  const host = `Hosted by ${game.host}`
   return (
     <li className="flex min-h-14 items-center gap-2 py-2 pr-2 pl-4 lg:gap-4">
       <div className="min-w-0 grow space-y-1.5 lg:flex lg:items-center lg:gap-4 lg:space-y-0">
         <p className="text-xs text-ink-dim lg:w-56 lg:shrink-0">
-          {liveLine(game, now, false)}
-          {game.stalled && !isMine(game) ? <span className="text-wait"> · No change for a day</span> : null}
-          <span className="text-ink-faint lg:hidden">
-            {' · '}
-            <span className="whitespace-nowrap">{host}</span>
-          </span>
+          <LiveLine game={game} whose={false} />
+          {game.stalled && !mine ? <span className="text-wait"> · No change for a day</span> : null}
+          {game.is_host ? null : (
+            <span className={cn('text-ink-faint', !mine && 'lg:hidden')}>
+              {' · '}
+              <span className="whitespace-nowrap">{host}</span>
+            </span>
+          )}
+          {game.pending || game.unsent ? (
+            <span className="mt-1 block">
+              <NotSent />
+            </span>
+          ) : null}
         </p>
-        <ul className="flex min-w-0 flex-wrap gap-1.5 lg:grow">
-          {game.seats.map((seat, i) => {
-            const colour = palette[i] ?? colourHex(seat.colour)
-            return (
-              <li
-                key={i}
-                className="flex h-7 max-w-full items-center gap-1.5 rounded-md border px-2 text-xs"
-                style={{ borderColor: colour, backgroundColor: `color-mix(in oklab, ${colour} 22%, transparent)` }}
-              >
-                <span className="min-w-0 truncate font-medium text-ink">{seat.name}</span>
-                <span className={cn('font-bold', seat.out ? 'text-ink-faint line-through' : 'text-ink')}>
-                  {seat.life}
-                </span>
-                {i === game.active && !seat.out ? (
-                  <span role="img" aria-label="Their turn" className="size-1.5 shrink-0 rounded-full bg-accent-hi" />
-                ) : null}
-              </li>
-            )
-          })}
-        </ul>
-        <p className="w-32 shrink-0 truncate text-xs text-ink-faint max-lg:hidden">{host}</p>
+        <SeatChips game={game} />
+        <p className="w-32 shrink-0 truncate text-xs text-ink-faint max-lg:hidden">
+          {mine ? agoText(game.updated_at / 1000) : host}
+        </p>
       </div>
       <div className="flex shrink-0 items-center justify-end gap-1 lg:w-32">
         {game.is_host ? (
           <Button size="sm" className="pointer-coarse:min-h-11" onClick={() => actions.resume(game)}>
             Resume
           </Button>
-        ) : isMine(game) ? null : (
+        ) : mine ? null : (
           <Button
             size="sm"
             variant="outline"
@@ -490,64 +540,114 @@ function LiveRow({ game, now, actions }: { game: LiveGame; now: number; actions:
   )
 }
 
-/** The window End opens: who won, or a draw, then Save, which ends the game and keeps it. */
+/** The seats as chips in their colours, a dot on whoever is to play. */
+function SeatChips({ game }: { game: LiveGame }) {
+  const palette = seatPalette(game.seats)
+  return (
+    <ul className="flex min-w-0 flex-wrap gap-1.5 lg:grow">
+      {game.seats.map((seat, i) => {
+        const colour = palette[i] ?? colourHex(seat.colour)
+        return (
+          <li
+            key={i}
+            className="flex h-7 max-w-full items-center gap-1.5 rounded-md border px-2 text-xs"
+            style={{ borderColor: colour, backgroundColor: `color-mix(in oklab, ${colour} 22%, transparent)` }}
+          >
+            <span className="min-w-0 truncate font-medium text-ink">{seat.name}</span>
+            <span className={cn('font-bold', seat.out ? 'text-ink-faint line-through' : 'text-ink')}>{seat.life}</span>
+            {i === game.active && !seat.out ? (
+              <span role="img" aria-label="Their turn" className="size-1.5 shrink-0 rounded-full bg-accent-hi" />
+            ) : null}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+/** A window that stays a small one on a phone too, over what it asks about. It keeps clear of the
+ * notches itself, so nothing inside makes room for them again. */
+const SMALL_WINDOW =
+  '[--edge-bottom:0px] [--edge-top:0px] max-h-[calc(100svh-2rem-2*max(env(safe-area-inset-top,0px),env(safe-area-inset-bottom,0px)))] max-md:top-1/2 max-md:left-1/2 max-md:h-auto max-md:max-w-[calc(100%-2rem)]! max-md:-translate-x-1/2 max-md:-translate-y-1/2 max-md:rounded-lg'
+
+/** What New game opens when the user hosts as many games as may run: end or discard some of them, the oldest
+ * change first, and New game works again. */
+export function MakeRoom({ onNew, onClose }: { onNew: () => void; onClose: () => void }) {
+  const hosted = (useLiveGames().data ?? [])
+    .filter((game) => game.is_host)
+    .toSorted((a, b) => a.updated_at - b.updated_at)
+  const close = useCloseGame()
+  const over = hosted.length - LIVE_GAMES_MAX + 1
+  return (
+    <>
+      <Dialog open onOpenChange={(open) => !open && onClose()}>
+        <DialogContent
+          icon={DoorOpen}
+          title="Make room"
+          className={cn('sm:max-w-md', SMALL_WINDOW)}
+          bodyClassName="gap-0 overflow-hidden p-0 max-md:pb-0"
+          aria-describedby={undefined}
+        >
+          <div className="shrink-0 space-y-3 border-b border-line p-3.5">
+            <p className="text-sm text-ink-dim">
+              {over > 0
+                ? `Ten games can run at once. End or discard ${over} to start another.`
+                : 'There is room for another game.'}
+            </p>
+            <GameCount hosted={hosted.length} />
+          </div>
+          <ul className="min-h-0 divide-y divide-line overflow-y-auto">
+            {hosted.map((game) => (
+              <li key={game.device_id} className="space-y-2 px-3.5 py-2.5">
+                <p className="text-xs text-ink-dim">
+                  <LiveLine game={game} whose={false} /> · {agoText(game.updated_at / 1000)}
+                </p>
+                <SeatChips game={game} />
+                <div className="flex gap-1.5">
+                  <CloseButtons game={game} actions={close} />
+                </div>
+              </li>
+            ))}
+          </ul>
+          <div className="shrink-0 border-t border-line p-3">
+            <Button className="min-h-11 w-full" disabled={atGameLimit(hosted)} onClick={onNew}>
+              New game
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+      {close.windows}
+    </>
+  )
+}
+
+/** The window End opens on the Games page: the table's own End game, in a window of the app. */
 function EndWindow({
   game,
   busy,
   error,
+  kept,
   onSave,
   onClose,
 }: {
   game: LiveGame | null
   busy: boolean
   error: string | null
+  kept: boolean
   onSave: (winner: number | null) => void
   onClose: () => void
 }) {
-  // The chosen outcome: a seat's number, "draw", or nothing picked yet.
-  const [picked, setPicked] = useState('')
-  const palette = seatPalette(game?.seats ?? [])
-  const choice =
-    'flex min-h-11 cursor-pointer items-center gap-3 rounded-md border border-line px-3 text-sm font-normal text-ink transition-colors hover:bg-accent-bg has-data-[state=checked]:border-accent has-data-[state=checked]:bg-accent/20'
   return (
-    <AlertDialog open={game !== null} onOpenChange={(open) => !open && onClose()}>
-      <AlertDialogContent className="max-w-sm">
-        <AlertDialogHeader>
-          <AlertDialogTitle>End the game</AlertDialogTitle>
-          <AlertDialogDescription className="sr-only">Who won, or a draw.</AlertDialogDescription>
-        </AlertDialogHeader>
-        <RadioGroup aria-label="Who won" className="gap-2" value={picked} onValueChange={setPicked}>
-          {game?.seats.map((seat, i) => (
-            <Label key={i} className={choice}>
-              <RadioGroupItem value={String(i)} />
-              <span
-                aria-hidden
-                className="size-3 shrink-0 rounded-full"
-                style={{ backgroundColor: palette[i] ?? colourHex(seat.colour) }}
-              />
-              <span className="min-w-0 truncate">{seat.name} wins</span>
-            </Label>
-          ))}
-          <Label className={choice}>
-            <RadioGroupItem value="draw" />
-            Draw
-          </Label>
-        </RadioGroup>
-        {error ? <p className="text-xs text-bad">{error}</p> : null}
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          {/* The window closes once the server kept the game, so a refusal can be read. */}
-          <AlertDialogAction
-            disabled={picked === '' || busy}
-            onClick={(e) => {
-              e.preventDefault()
-              onSave(picked === 'draw' ? null : Number(picked))
-            }}
-          >
-            Save
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <Dialog open={game !== null} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent
+        icon={Flag}
+        title="End game"
+        className={cn('sm:max-w-sm', SMALL_WINDOW)}
+        bodyClassName="gap-0 overflow-hidden p-0 max-md:pb-0"
+        aria-describedby={undefined}
+      >
+        <EndGame seats={game?.seats ?? []} busy={busy} error={error} kept={kept} onSave={onSave} onDone={onClose} />
+      </DialogContent>
+    </Dialog>
   )
 }

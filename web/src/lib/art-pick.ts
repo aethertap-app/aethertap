@@ -7,7 +7,6 @@ export interface MpcScan {
   id: string
   name: string
   dpi: number
-  size: number
   language: string
   source: string
   tags: string[]
@@ -67,22 +66,38 @@ export function fallbackRank(scans: MpcScan[], language: string): MpcScan[] {
   ]
 }
 
-/** Scans tried per card before leaving it without art. */
+/** Scans asked about per card; the server tries them in order. */
 const TRY_SCANS = 6
+/** Cards of one first-available request; the server answers at most this many. */
+const ASK = 5
+/** The text the server answers for a card Google could not be asked about. */
+const BUSY = 'busy'
 
-/** Whether Google Drive gives the scan out; a contributor's private file answers a sign-in page. */
-async function available(scan: MpcScan) {
-  try {
-    const answer = await fetch(`/img/mpc/${scan.id}?w=64`, { credentials: 'same-origin' })
-    return answer.ok
-  } catch {
-    return false
+/** What the server answers for one card's scans: a scan's id, null for none it can have, or the
+ * text `BUSY` when it could not ask. */
+type Answer = string | null
+
+/** Asks the server which of the scans of each card can be had, `ASK` cards per request, one
+ * request after the other; `onEach` moves the progress by the cards as each request answers. A
+ * request that fails leaves every card of it `BUSY`: those keep what they have, rather than stand
+ * for nothing found. */
+async function probe(cards: string[][], onEach: (at: number) => void = () => {}): Promise<Answer[]> {
+  const out: Answer[] = []
+  for (let i = 0; i < cards.length; i += ASK) {
+    const chunk = cards.slice(i, i + ASK)
+    const answer = await withPauses(() =>
+      api<{ found: (string | null)[] }>('/api/mpc/first-available', {
+        method: 'POST',
+        body: { cards: chunk },
+      }),
+    )
+    for (let j = 0; j < chunk.length; j++) {
+      const one = answer?.found?.[j]
+      out.push(one === undefined ? BUSY : one)
+      onEach(i + j)
+    }
   }
-}
-
-async function firstAvailable(scans: MpcScan[]): Promise<MpcScan | null> {
-  for (const scan of scans.slice(0, TRY_SCANS)) if (await available(scan)) return scan
-  return null
+  return out
 }
 
 const asArt = (s: MpcScan): MpcArt => ({ id: s.id, name: s.name, dpi: s.dpi, source: s.source })
@@ -105,20 +120,23 @@ export function countOutcomes(slots: Slots, sheet: Sheet) {
 }
 
 /**
- * What a slot's art looks like to the print's preferences: `not_found` when the last search found
- * nothing for the card, `fallback` when the art is the fallback contributor's and the card kept it
- * anyway (WillieTanner was not chosen, and either a preference is chosen or the art sits under the
- * minimum DPI), `choice` for any art the preferences would have taken or for a Scryfall printing
- * the user picked by hand, and null for a Scryfall slot no search has touched.
+ * What a slot's art looks like to the print's preferences: `choice` for art the user picked by
+ * hand, whatever its contributor; `not_found` when the last search found nothing for the card;
+ * `fallback` when the art is the fallback contributor's and the card kept it anyway (WillieTanner
+ * was not chosen, and either a preference is chosen or the art sits under the minimum DPI);
+ * `choice` for any other art the preferences would have taken; and null for a Scryfall slot no
+ * search has touched.
  */
 export function artOutcome(slot: Slot, sheet: Sheet): ArtOutcome | null {
+  // Art picked by hand is the user's choice, whatever its contributor.
+  if (slot.by_hand) return 'choice'
   if (slot.not_found) return 'not_found'
   if (slot.art) {
     const chosen = sheet.art.contributors.length > 0 || sheet.art.tags.length > 0 || sheet.art.text.trim() !== ''
     const fallback = slot.art.source === WILLIE_TANNER && !sheet.art.contributors.includes(WILLIE_TANNER)
     return fallback && (chosen || slot.art.dpi < minDpi(sheet)) ? 'fallback' : 'choice'
   }
-  return slot.by_hand ? 'choice' : null
+  return null
 }
 
 /** Every slot back to printing its Scryfall picture: the MPC art goes, and nothing was found for
@@ -138,13 +156,15 @@ export function unsearched(slots: Slots): boolean {
 }
 
 /**
- * Picks art for every card of a print by its preferences, 20 card faces per request, and answers
+ * Picks art for every card of a print by its preferences, 20 card faces per search, and answers
  * the new slots and how many of them no search could reach. A slot the user picked by hand is not
  * searched and comes back unchanged; when no slot is left to search, no request is made. The
- * first search takes the chosen tags and contributors at the minimum DPI; a card left without a
- * scan is asked once more for the fallback contributor, with no tags and no floor. A card whose
- * search fails keeps what it has and is counted as failed. A card nothing was found for keeps its
- * card and its art, and is flagged when it has no art to keep.
+ * first search takes the chosen tags and contributors at the minimum DPI; the scans it answers
+ * are asked about in rank order, 5 cards per request, one request after the other, and the first
+ * of each card's that can be had is taken. A card left without a scan is asked once more for the
+ * fallback contributor, with no tags and no floor. A card whose search fails, or that Google
+ * could not be asked about, keeps what it has and is counted as failed. A card nothing was found
+ * for keeps its card and its art, and is flagged when it has no art to keep.
  */
 export async function pickArt(
   print: Print,
@@ -162,7 +182,7 @@ export async function pickArt(
   }
   /** What each searched face was found: a scan, or nothing found for it. */
   const chosen = new Map<string, MpcArt | null>()
-  /** The faces whose search failed: the first or the fallback request answered nothing. */
+  /** The faces whose search failed: a request answered nothing, or Google could not be asked. */
   const failedFaces = new Set<string>()
   let done = 0
   // Cards and tokens are separate searches; each asks for up to 20 names at once.
@@ -176,45 +196,74 @@ export async function pickArt(
   for (const group of groups) {
     const names = group.keys.map((k) => faces.get(k)?.name ?? '')
     onProgress(done, faces.size, names[0] ?? '')
-    const send = (asked: string[], tags: string[], contributors: string[], min: number | null) =>
+    // The language and the words go with the search of the print's own preferences, so the cut
+    // never drops them; `chosen` is left out of the fallback search below, which takes neither.
+    const send = (
+      asked: string[],
+      tags: string[],
+      contributors: string[],
+      min: number | null,
+      chosen?: { language: string; text: string },
+    ) =>
       withPauses(() =>
         api<{ results: Record<string, MpcScan[]> }>('/api/mpc/batch', {
           method: 'POST',
-          body: { names: asked, token: group.token, limit: LIMIT, tags, contributors, min_dpi: min },
+          body: { names: asked, token: group.token, limit: LIMIT, tags, contributors, min_dpi: min, ...chosen },
         }),
       )
-    const found = await send(names, pref.tags, pref.contributors, minDpi(sheet))
+    const found = await send(names, pref.tags, pref.contributors, minDpi(sheet), {
+      language: pref.language,
+      text: pref.text.trim(),
+    })
     if (!found) {
       // The request answered nothing: every face of the batch keeps what it has.
       group.keys.forEach((key) => failedFaces.add(key))
     } else {
       const results = found.results
-      // One batch can hold the whole print, so progress moves card by card, as each scan is found.
+      // The scans of each name, best first; the server tries them and answers which can be had.
+      const ranked = names.map((name) => rank(results[name] ?? [], pref))
+      // The progress moves by the cards of each request, as the request answers.
       let ready = done
-      const scans = await Promise.all(
-        names.map(async (name) => {
-          const scan = await firstAvailable(rank(results[name] ?? [], pref))
-          onProgress(++ready, faces.size, name)
-          return scan
-        }),
+      const answers = await probe(
+        ranked.map((scans) => scans.slice(0, TRY_SCANS).map((s) => s.id)),
+        (at) => onProgress(++ready, faces.size, names[at] ?? ''),
       )
-      // A name with no scan gets one more search, for the fallback contributor alone: no tags, no
-      // preferences and no floor. A failed second search leaves those cards as they are, rather
-      // than take it for nothing found.
-      const empty = names.filter((_, i) => scans[i] === null)
+      // A name the server found nothing for gets one more search, for the fallback contributor
+      // alone: no tags, no preferences, no floor, and no language or words, for it accepts other
+      // languages on purpose. A card whose search fails keeps what it has, rather than stand for
+      // nothing found.
+      const empty = names.filter((_, i) => answers[i] === null)
       const extra = empty.length ? await send(empty, [], [WILLIE_TANNER], null) : null
       if (extra) {
-        const again = await Promise.all(
-          empty.map(async (name) => firstAvailable(fallbackRank(extra.results[name] ?? [], pref.language))),
+        const again = await probe(
+          empty.map((name) =>
+            fallbackRank(extra.results[name] ?? [], pref.language)
+              .slice(0, TRY_SCANS)
+              .map((s) => s.id),
+          ),
         )
         let at = 0
         for (let i = 0; i < group.keys.length; i++) {
-          const scan = scans[i] === null ? (again[at++] ?? null) : scans[i]
-          chosen.set(group.keys[i]!, scan ? asArt(scan) : null)
+          const key = group.keys[i]!
+          const answer = answers[i]
+          if (answer === BUSY) {
+            failedFaces.add(key)
+            continue
+          }
+          const id = answer === null ? (again[at++] ?? null) : answer
+          if (id === BUSY) {
+            failedFaces.add(key)
+            continue
+          }
+          const scans =
+            answer === null ? fallbackRank(extra.results[names[i] ?? ''] ?? [], pref.language) : (ranked[i] ?? [])
+          const scan = id === null ? undefined : scans.find((s) => s.id === id)
+          chosen.set(key, scan ? asArt(scan) : null)
         }
       } else {
         group.keys.forEach((key, i) => {
-          const scan = scans[i]
+          const answer = answers[i]
+          const scan = answer === undefined || answer === BUSY ? undefined : ranked[i]?.find((s) => s.id === answer)
           if (scan) chosen.set(key, asArt(scan))
           else failedFaces.add(key)
         })

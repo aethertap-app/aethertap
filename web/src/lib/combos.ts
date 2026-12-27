@@ -26,6 +26,8 @@ export interface CombosResult {
   almost: Combo[]
   /** Every distinct card name used by any combo, as a card view. */
   cards: CardView[]
+  /** True when the answer holds more combos than the two lists show. */
+  more: boolean
 }
 
 export const combosKey = (id: number) => ['combos', id] as const

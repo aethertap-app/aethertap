@@ -2,7 +2,7 @@
  * appeared and when this account last looked. */
 import { useQuery } from '@tanstack/react-query'
 
-import { api } from '@/lib/api'
+import { api, queryClient } from '@/lib/api'
 import type { CardView } from '@/lib/decks'
 import { SPOILERS, toQuery } from '@/lib/search-query'
 
@@ -24,8 +24,14 @@ export function useSpoilers() {
   return useQuery({ queryKey: SPOILERS_KEY, queryFn: () => api<Spoilers>('/api/spoilers') })
 }
 
-/** Tells the server this account has now seen every spoiler shown. */
-export const markSpoilersSeen = () => api<void>('/api/spoilers/seen', { method: 'POST' })
+/** Tells the server this account has now seen every spoiler shown, and writes the moment into the
+ * kept answer: the panel remembers its own time for this visit, but a way back Home within the
+ * kept minutes reads the kept one, and the same cards must not be New again. */
+export async function markSpoilersSeen(): Promise<void> {
+  await api<void>('/api/spoilers/seen', { method: 'POST' })
+  const at = String(Math.floor(Date.now() / 1000))
+  queryClient.setQueryData(SPOILERS_KEY, (old: Spoilers | undefined) => (old ? { ...old, seen_at: at } : old))
+}
 
 /** Search with the Spoilers chip on, newest spoiled first. */
 export const SPOILERS_HREF = `/search?${new URLSearchParams({ q: toQuery(SPOILERS), order: 'spoiled', dir: 'desc' })}`

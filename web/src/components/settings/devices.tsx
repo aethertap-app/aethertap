@@ -103,7 +103,8 @@ export function Passkeys() {
           askName
           pending={add.isPending}
           done={add.isSuccess}
-          doneLabel="Added"
+          // Only a passkey that was made says so: closing the browser's prompt is no success.
+          doneLabel={add.isSuccess ? 'Added' : undefined}
           error={addError}
           onDismiss={dismissAdd}
           onConfirm={(password, name) => add.mutate({ name, password })}
@@ -137,6 +138,7 @@ export function Devices() {
       void queryClient.invalidateQueries({ queryKey: DEVICES })
       toast.success('Device removed')
     },
+    onError: (error) => toast.error(errorText(error)),
   })
   const dismissRemove = () => {
     setRemoving(null)

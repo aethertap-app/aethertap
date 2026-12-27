@@ -10,7 +10,7 @@ import { TwoFactor } from '@/components/settings/two-factor'
 import { Button } from '@/components/ui/button'
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { ME, api, errorText, queryClient, signedOut, useMe, type Me } from '@/lib/api'
+import { DEVICES, ME, api, errorText, queryClient, signedOut, useMe, type Me } from '@/lib/api'
 import { usePasswordStrength } from '@/lib/strength'
 
 /** The signed in user's password. */
@@ -23,6 +23,8 @@ export function Password() {
     mutationFn: () => api<Me>('/api/auth/password', { method: 'POST', body: { current, new: next } }),
     onSuccess: (me) => {
       queryClient.setQueryData(ME, me)
+      // The change signed every other device out: the list must not still show them.
+      void queryClient.invalidateQueries({ queryKey: DEVICES })
       setCurrent('')
       setNext('')
     },

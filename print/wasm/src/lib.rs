@@ -220,7 +220,6 @@ pub extern "C" fn write_file(cut_only: u32) -> u32 {
                 }
             },
             cut_only != 0,
-            || false,
         )
         .map(|_| ())
     };

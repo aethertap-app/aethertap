@@ -1,6 +1,7 @@
 # Builds
 /target/
 /web/dist/
+/app/gen/schemas/
 node_modules/
 
 # Data, secrets and logs

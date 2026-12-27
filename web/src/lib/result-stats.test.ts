@@ -27,6 +27,15 @@ describe('resultStats', () => {
     expect(s.curve).toEqual([0, 2, 0, 0, 0, 0, 0, 1])
   })
 
+  it('leaves lands out of the curve whatever their first type', () => {
+    // A Land Creature and an Artifact Land count as lands, not as the first type that fits.
+    const lands = [
+      card({ name: 'Arbor', type_line: 'Land Creature', cmc: 0 }),
+      card({ name: 'Tomb', type_line: 'Artifact Land', cmc: 0 }),
+    ]
+    expect(resultStats([...cards, ...lands]).curve).toEqual([0, 2, 0, 0, 0, 0, 0, 1])
+  })
+
   it('counts types and rarities', () => {
     expect(s.types).toEqual([
       { type: 'Creature', count: 1 },

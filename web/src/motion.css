@@ -197,11 +197,6 @@
     opacity: 0;
   }
 }
-@keyframes mark-fadeout {
-  to {
-    opacity: 0;
-  }
-}
 @keyframes mark-slide {
   from {
     opacity: 0;
@@ -217,11 +212,6 @@
     opacity: 0.35;
   }
 }
-/* The Reveal screen fades away once the name is in, then the app shows. */
-.reveal-screen {
-  animation: mark-fadeout 0.4s ease 2.4s both;
-}
-
 /* Busy buttons: the pressed button shows its job, keeps its width, then says it is done and lights
    up once with a soft orange edge. Nothing turns left. */
 .busy-button {

@@ -33,7 +33,7 @@ import { base64, inApp, native } from '@/lib/app'
 import { COLORS, TYPES, deckStats, typeOf, type CardType } from '@/lib/deck-stats'
 import { type Deck, type DeckCard } from '@/lib/decks'
 import { isoDate } from '@/lib/dates'
-import { copyText, useShare } from '@/lib/share'
+import { copyPicture, copyText, useShare } from '@/lib/share'
 import { artOf } from '@/lib/art-crop'
 import { cn } from '@/lib/utils'
 
@@ -391,7 +391,11 @@ export function ShareWindow({ deck }: { deck: Deck }) {
     setBusy('copy')
     try {
       setFailed(false)
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': render() })])
+      // Plain HTTP leaves the clipboard out, and the browser's own error says nothing of it.
+      if (!(await copyPicture(render))) {
+        toast.error('Copying needs https. Use Download.')
+        return
+      }
     } catch (e) {
       setFailed(true)
       toast.error(e instanceof Error ? e.message : String(e))

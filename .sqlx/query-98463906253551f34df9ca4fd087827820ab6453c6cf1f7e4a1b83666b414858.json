@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE deck_cards SET quantity = MIN(quantity + ?, 999)\n               WHERE id = (SELECT MIN(dc.id)\n                           FROM deck_cards dc\n                           JOIN cards c ON c.scryfall_id = dc.scryfall_id\n                           JOIN cards ci ON ci.scryfall_id = ?\n                           WHERE dc.deck_id = ? AND dc.board = ?\n                             AND (dc.scryfall_id = ci.scryfall_id\n                                  OR (ci.oracle_id = c.oracle_id AND ci.ident = c.ident)))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "98463906253551f34df9ca4fd087827820ab6453c6cf1f7e4a1b83666b414858"
+}

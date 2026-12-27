@@ -1,18 +1,19 @@
 import { useQuery } from '@tanstack/react-query'
 import { Eye, LogOut } from 'lucide-react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation, useParams } from 'react-router'
 
 import { HubMark, Loading } from '@/components/aethertap'
+import { GameClock } from '@/components/live-games'
 import { TableSeats } from '@/components/table-seats'
 import { Button } from '@/components/ui/button'
 import { ApiError, api } from '@/lib/api'
 import { formatLabel, readGame, winnerSeat, type Game } from '@/lib/game'
-import { clockText, useScreenWakeLock, useWholeScreen } from '@/lib/game-table'
+import { useScreenWakeLock, useWholeScreen } from '@/lib/game-table'
 import { useLeaveTable } from '@/lib/leave-table'
 import { useLifeStarts } from '@/lib/life-starts'
-import { useLiveGames } from '@/lib/live-games'
+import { useLiveList } from '@/lib/live-games'
 import { holdDark } from '@/lib/look'
 
 const none = () => {}
@@ -44,9 +45,10 @@ export function WatchGame() {
   })
   const game = watched.data ?? null
   const gone = isGone(watched.error) || watched.data === null
-  // The list names the host until the game ends; whoever came from the Games page brought the name along.
+  // The list names the host until the game ends, read once for it; whoever came from the Games
+  // page brought the name along.
   const { state } = useLocation() as { state: { host?: string } | null }
-  const host = useLiveGames().data?.find((g) => g.device_id === id)?.host ?? state?.host
+  const host = useLiveList(false).data?.find((g) => g.device_id === id)?.host ?? state?.host
   useScreenWakeLock(!gone)
   const screenCorners = useWholeScreen(true)
   // The bar takes the top of the screen, so only the tiles' lower corners meet its curve.
@@ -60,13 +62,6 @@ export function WatchGame() {
     before.current = game
   }, [game, note])
 
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (gone) return
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [gone])
-
   const leave = useLeaveTable()
   const winner = game === null ? null : winnerSeat(game)
   const layer = (
@@ -79,20 +74,20 @@ export function WatchGame() {
           </h1>
           {game !== null ? (
             <p className="truncate text-xs text-ink-dim">
-              {gone
-                ? 'Ended'
-                : watched.isError
-                  ? 'No answer from the server, trying again'
-                  : [
-                      formatLabel(game.format),
-                      `Turn ${game.turn}`,
-                      clockText(game.started_at, now),
-                      winner !== null
-                        ? `${game.seats[winner]?.name} wins`
-                        : game.playing
-                          ? `${game.seats[game.active]?.name} to play`
-                          : 'Not started yet',
-                    ].join(' · ')}
+              {gone ? (
+                'Ended'
+              ) : watched.isError ? (
+                'No answer from the server, trying again'
+              ) : (
+                <>
+                  {formatLabel(game.format)} · Turn {game.turn} · <GameClock startedAt={game.started_at} /> ·{' '}
+                  {winner !== null
+                    ? `${game.seats[winner]?.name} wins`
+                    : game.playing
+                      ? `${game.seats[game.active]?.name} to play`
+                      : 'Not started yet'}
+                </>
+              )}
             </p>
           ) : null}
         </div>

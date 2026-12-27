@@ -5,6 +5,10 @@ import url from 'aethertap-print.wasm?url'
 
 import type { Sheet } from '@/lib/api'
 
+/** The words an export gives when a piece of it cannot be loaded: the server runs a newer version,
+ * whose files have other names. */
+export const UPDATED = 'Aethertap was updated. Reload the page.'
+
 /** What a worker reads a Blob with at once; the page's own types leave it out. */
 declare const FileReaderSync: new () => { readAsArrayBuffer: (blob: Blob) => ArrayBuffer }
 
@@ -57,7 +61,11 @@ export async function openPrintCode(sheet: Sheet) {
       parts.push(new Blob([bytes(from, length).slice()]))
     },
   }
-  const { instance } = await WebAssembly.instantiateStreaming(fetch(url), { page })
+  const answer = await fetch(url)
+  // The printing code is loaded late, like the rest of the worker: a file the server no longer
+  // has means it runs a newer version.
+  if (!answer.ok) throw new Error(UPDATED)
+  const { instance } = await WebAssembly.instantiateStreaming(answer, { page })
   const code = instance.exports as unknown as Exports
 
   const output = () => bytes(code.output(), code.output_len())

@@ -3,7 +3,7 @@
 import { api, queryClient, type Sheet } from '@/lib/api'
 import { inApp } from '@/lib/app'
 import type { FromWorker } from '@/lib/export-worker'
-import type { Print } from '@/lib/prints'
+import { UPDATED } from '@/lib/print-code'
 
 /** Exporting is for computers: a phone or a tablet has too little memory and takes far too long. */
 export const canExport = !inApp && !globalThis.matchMedia?.('(pointer: coarse)').matches
@@ -22,11 +22,6 @@ export interface ExportPlan {
 function exportCounted(printId: number) {
   void queryClient.invalidateQueries({ queryKey: ['print', printId] })
   void queryClient.invalidateQueries({ queryKey: ['print-queue'] })
-}
-
-/** The layout on screen is saved first, so the export uses it as shown. */
-export async function saveSheet(printId: number, sheet: Sheet) {
-  await api<Print>(`/api/prints/${printId}`, { method: 'PATCH', body: { sheet } })
 }
 
 /** What an export is doing, such as "Upscaling 34 / 100". */
@@ -56,7 +51,10 @@ export async function exportHere(printId: number, onProgress: (p: Progress) => v
   try {
     const made = await new Promise<{ pdf: Blob; cut: Blob | null }>((resolve, reject) => {
       signal.addEventListener('abort', () => reject(signal.reason as Error), { once: true })
-      worker.onerror = (e) => reject(new Error(e.message || 'The export could not start.'))
+      // The worker's script is loaded late: when it could not be loaded, the event has no message
+      // and the server runs a newer version whose files have other names; an error with a message
+      // keeps its message.
+      worker.onerror = (e) => reject(new Error(e.message || UPDATED))
       worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
         if ('error' in data) reject(new Error(data.error))
         else if ('pdf' in data) resolve(data)

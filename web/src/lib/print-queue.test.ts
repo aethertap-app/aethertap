@@ -125,6 +125,20 @@ describe('exportPrints', () => {
     expect(done).toEqual([1, 3])
     expect(getQueueRun()?.stopped).toEqual({})
   })
+
+  it('when the queue cannot be read the run stops with nothing done, so no Exported is said', async () => {
+    const steps: QueueSteps = {
+      list: async () => {
+        throw new Error('Could not reach the server')
+      },
+      exportOne: async () => {},
+      remove: async () => {},
+    }
+    await expect(exportPrints([print(1)], true, steps)).rejects.toThrow('Could not reach the server')
+    // The run ends with less done than it began with: the button does not say Exported, and the
+    // caller tells the owner.
+    expect(getQueueRun()).toMatchObject({ active: false, current: null, stopped: {}, total: 1, done: 0 })
+  })
 })
 
 describe('the queue on Home', () => {

@@ -6,6 +6,9 @@ declare const __APP_VERSION__: string
 
 export const VERSION: string = __APP_VERSION__
 
+/** What updates the server, as the README says it. */
+export const UPDATE_COMMAND = 'docker compose pull && docker compose up -d'
+
 /** Raise it together with a page that needs something new from the app. */
 export const APP_NEEDED = '0.0.1'
 

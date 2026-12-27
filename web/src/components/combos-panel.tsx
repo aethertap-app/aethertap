@@ -80,14 +80,14 @@ export function CombosDialog({
             included={combos.data.included}
             almost={combos.data.almost}
             cards={combos.data.cards}
+            more={combos.data.more}
             onAdd={(name, board) => add.mutateAsync({ name, board })}
             adding={add.isPending}
           />
         )}
-        {/* Combo cards not in the deck open their own preview. */}
-        {combos.data ? (
-          <CardDialog cards={combos.data.cards.filter((c) => !deck.cards.some((d) => d.card.name === c.name))} />
-        ) : null}
+        {/* Every combo card opens here, whatever the deck holds: the Decks page has no card window
+            of its own, and on the deck page the deck's own window keeps the ones it holds. */}
+        {combos.data ? <CardDialog cards={combos.data.cards} /> : null}
       </DialogContent>
     </Dialog>
   )
@@ -105,6 +105,7 @@ export function ComboLists({
   cards,
   onAdd,
   adding = false,
+  more = false,
 }: {
   included: Combo[]
   almost: Combo[]
@@ -112,6 +113,8 @@ export function ComboLists({
   cards: CardView[]
   onAdd: AddTo
   adding?: boolean
+  /** True when the answer holds more combos than the lists show. */
+  more?: boolean
 }) {
   const cardsByName = byName(cards)
   return (
@@ -125,6 +128,7 @@ export function ComboLists({
         adding={adding}
         cardsByName={cardsByName}
       />
+      {more ? <p className="text-sm text-ink-faint">There are more combos than shown here.</p> : null}
     </div>
   )
 }

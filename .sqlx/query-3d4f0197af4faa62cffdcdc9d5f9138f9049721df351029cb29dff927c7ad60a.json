@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (SELECT 1 FROM closed_live_games WHERE device_id = ?)\n                 AND NOT EXISTS (SELECT 1 FROM games WHERE device_id = ?) AS \"discarded!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "discarded!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3d4f0197af4faa62cffdcdc9d5f9138f9049721df351029cb29dff927c7ad60a"
+}

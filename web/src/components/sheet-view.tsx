@@ -275,9 +275,10 @@ export function SheetView({
                 {exported || printed ? <CountMark exported={exported} printed={printed} /> : null}
                 {!readOnly && index < print.slots.length ? (
                   // The menu and its dialog render elsewhere, but their clicks still reach the card's art picker.
-                  // On a phone the trigger shows always: there is no hover to reveal it.
+                  // On a phone or a tablet the trigger shows always: there is no hover to reveal it;
+                  // with the keyboard it shows while the menu holds the focus.
                   <div
-                    className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 has-[[data-state=open]]:opacity-100 max-md:opacity-100"
+                    className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100 max-md:opacity-100 pointer-coarse:opacity-100"
                     onClick={(e) => e.stopPropagation()}
                   >
                     <SlotMenu print={print} index={index} perSheet={geo.perSheet} onSlots={onSlots} onArt={onArt} />

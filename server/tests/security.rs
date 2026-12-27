@@ -1,5 +1,7 @@
 //! Aethertap's access rules, proven against the real router.
 
+mod common;
+
 use std::net::SocketAddr;
 
 use aethertap::identity::CSRF_HEADER;
@@ -15,21 +17,21 @@ use http_body_util::BodyExt;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-const PASSWORD: &str = "correct horse battery";
-
 struct Instance {
     _dir: TempDir,
     state: AppState,
+    password: String,
 }
 
 impl Instance {
-    /// A fresh install whose admin account has `PASSWORD`, still marked as the one-time password
-    /// when `one_time` is set.
+    /// A fresh install whose admin account has a random password, still marked as the one-time
+    /// password when `one_time` is set.
     async fn new(one_time: bool) -> Self {
         let dir = TempDir::new().unwrap();
         let state = aethertap::start(dir.path()).await.unwrap();
+        let password = common::password();
         let hash: PasswordHash = Argon2::default()
-            .hash_password(PASSWORD.as_bytes())
+            .hash_password(password.as_bytes())
             .unwrap();
         sqlx::query("UPDATE users SET password_hash = ?, must_change = ? WHERE id = 1")
             .bind(hash.to_string())
@@ -37,7 +39,11 @@ impl Instance {
             .execute(&state.db)
             .await
             .unwrap();
-        Self { _dir: dir, state }
+        Self {
+            _dir: dir,
+            state,
+            password,
+        }
     }
 
     fn router(&self) -> Router {
@@ -51,7 +57,7 @@ impl Instance {
 
     /// Signs in the admin and returns the session cookie.
     async fn sign_in(&self) -> String {
-        self.sign_in_as("admin", PASSWORD).await
+        self.sign_in_as("admin", &self.password).await
     }
 
     async fn sign_in_as(&self, username: &str, password: &str) -> String {
@@ -293,7 +299,8 @@ async fn a_write_without_the_header_is_refused() {
         .uri("/api/auth/sign-in")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(format!(
-            r#"{{"username":"admin","password":"{PASSWORD}"}}"#
+            r#"{{"username":"admin","password":"{}"}}"#,
+            instance.password
         )))
         .unwrap();
     assert_eq!(instance.send(req).await.status(), StatusCode::FORBIDDEN);
@@ -343,7 +350,7 @@ async fn the_one_time_password_only_sets_another() {
             write(
                 Method::POST,
                 "/api/auth/password/strength",
-                r#"{"candidate":"woven slate violets! 42"}"#,
+                &format!(r#"{{"candidate":"{}"}}"#, common::password()),
             ),
             &cookie,
         ))
@@ -353,7 +360,7 @@ async fn the_one_time_password_only_sets_another() {
         write(
             Method::POST,
             "/api/auth/password",
-            r#"{"new":"a much better password"}"#,
+            &format!(r#"{{"new":"{}"}}"#, common::password()),
         ),
         &cookie,
     );
@@ -380,7 +387,7 @@ async fn the_one_time_password_only_sets_another() {
         write(
             Method::POST,
             "/api/auth/password",
-            r#"{"new":"another password! 42"}"#,
+            &format!(r#"{{"new":"{}"}}"#, common::password()),
         ),
         &fresh,
     );
@@ -394,7 +401,10 @@ async fn a_wrong_password_is_refused_and_counted() {
         write(
             Method::POST,
             "/api/auth/sign-in",
-            r#"{"username":"admin","password":"not the password"}"#,
+            &format!(
+                r#"{{"username":"admin","password":"{}"}}"#,
+                common::password()
+            ),
         )
     };
     for _ in 0..6 {
@@ -418,7 +428,10 @@ async fn a_wrong_password_is_refused_and_counted() {
 #[tokio::test]
 async fn the_cookie_is_secure_exactly_behind_https() {
     let instance = Instance::new(false).await;
-    let body = format!(r#"{{"username":"admin","password":"{PASSWORD}"}}"#);
+    let body = format!(
+        r#"{{"username":"admin","password":"{}"}}"#,
+        instance.password
+    );
     let plain = instance
         .send(write(Method::POST, "/api/auth/sign-in", &body))
         .await;
@@ -686,7 +699,7 @@ async fn expired_sessions_are_deleted_and_live_and_held_ones_left() {
 async fn a_device_whose_session_has_expired_is_not_listed() {
     let instance = Instance::new(false).await;
     let admin = instance.sign_in().await;
-    sign_in_with_device(&instance, "admin", PASSWORD, "Pixel 10").await;
+    sign_in_with_device(&instance, "admin", &instance.password, "Pixel 10").await;
     let res = instance.send(get("/api/devices", Some(&admin))).await;
     let list: Vec<serde_json::Value> = serde_json::from_str(&text(res).await).unwrap();
     assert_eq!(list.len(), 1);
@@ -814,7 +827,7 @@ async fn make_preset(instance: &Instance, cookie: &str, name: &str) -> i64 {
 async fn presets_belong_to_their_maker() {
     let instance = Instance::new(false).await;
     let admin = instance.sign_in().await;
-    let gus = instance.member(&admin, "gus", "a fine password! 42").await;
+    let gus = instance.member(&admin, "gus", &common::password()).await;
     // The Default preset is everyone's, and the only one at first.
     assert_eq!(
         preset_names(&instance, &gus).await,
@@ -869,7 +882,7 @@ async fn presets_belong_to_their_maker() {
 async fn another_users_preset_answers_as_if_it_did_not_exist() {
     let instance = Instance::new(false).await;
     let admin = instance.sign_in().await;
-    let gus = instance.member(&admin, "gus", "a fine password! 42").await;
+    let gus = instance.member(&admin, "gus", &common::password()).await;
     let admin_preset = make_preset(&instance, &admin, "Admin sheet").await;
     let gus_preset = make_preset(&instance, &gus, "Gus sheet").await;
     // Another user's preset answers 404 everywhere: changed, deleted, applied on a print.
@@ -975,14 +988,20 @@ async fn unknown_username_and_wrong_password_answer_alike() {
         .send(write(
             Method::POST,
             "/api/auth/sign-in",
-            r#"{"username":"nobody","password":"whatever 1234"}"#,
+            &format!(
+                r#"{{"username":"nobody","password":"{}"}}"#,
+                common::password()
+            ),
         ))
         .await;
     let wrong = instance
         .send(write(
             Method::POST,
             "/api/auth/sign-in",
-            r#"{"username":"admin","password":"not the password"}"#,
+            &format!(
+                r#"{{"username":"admin","password":"{}"}}"#,
+                common::password()
+            ),
         ))
         .await;
     assert_eq!(unknown.status(), StatusCode::UNAUTHORIZED);
@@ -1063,7 +1082,7 @@ async fn a_second_user_cannot_reach_the_owners_rows() {
             .as_i64()
             .unwrap()
     };
-    let other = instance.member(&owner, "dana", "a fine password! 42").await;
+    let other = instance.member(&owner, "dana", &common::password()).await;
     // The deck is not in their list.
     let decks = text(instance.send(get("/api/decks", Some(&other))).await).await;
     assert!(!decks.contains("Secret"), "{decks}");
@@ -1125,7 +1144,7 @@ async fn the_print_queue_is_each_users_own() {
     add_to_queue(&instance, &owner, print_b).await;
     assert_eq!(queue_ids(&instance, &owner).await, vec![print_b, print_a]);
     // Another user's queue is their own: the owner's prints are not in it.
-    let other = instance.member(&owner, "dana", "a fine password! 42").await;
+    let other = instance.member(&owner, "dana", &common::password()).await;
     assert!(
         queue_ids(&instance, &other).await.is_empty(),
         "the other user's queue is empty"
@@ -1206,7 +1225,7 @@ async fn queue_ids(instance: &Instance, cookie: &str) -> Vec<i64> {
 async fn only_the_admin_changes_settings_users_feeds_and_backups() {
     let instance = Instance::new(false).await;
     let owner = instance.sign_in().await;
-    let member = instance.member(&owner, "gus", "a fine password! 42").await;
+    let member = instance.member(&owner, "gus", &common::password()).await;
     // Reading is open to every signed in user. Presets belong to their makers and are made by
     // any of them, so they are not in the refused list below.
     for path in ["/api/settings", "/api/presets"] {
@@ -1291,7 +1310,7 @@ async fn a_created_users_one_time_password_only_sets_a_password() {
             write(
                 Method::POST,
                 "/api/auth/password/strength",
-                r#"{"candidate":"woven slate violets! 42"}"#,
+                &format!(r#"{{"candidate":"{}"}}"#, common::password()),
             ),
             &cookie,
         ))
@@ -1302,7 +1321,7 @@ async fn a_created_users_one_time_password_only_sets_a_password() {
             write(
                 Method::POST,
                 "/api/auth/password",
-                r#"{"new":"a much better password"}"#,
+                &format!(r#"{{"new":"{}"}}"#, common::password()),
             ),
             &cookie,
         ))
@@ -1329,7 +1348,7 @@ async fn a_created_users_one_time_password_only_sets_a_password() {
         write(
             Method::POST,
             "/api/auth/password",
-            r#"{"new":"another password! 42"}"#,
+            &format!(r#"{{"new":"{}"}}"#, common::password()),
         ),
         &fresh,
     );
@@ -1501,7 +1520,7 @@ async fn deleting_a_user_takes_their_rows_and_sessions() {
             write(
                 Method::POST,
                 "/api/auth/password",
-                r#"{"new":"a fine password! 42"}"#,
+                &format!(r#"{{"new":"{}"}}"#, common::password()),
             ),
             &otp_cookie,
         ))
@@ -1659,7 +1678,7 @@ async fn roles_start_as_admin_and_user_and_only_the_admin_touches_them() {
         ])
     );
     // A regular user is refused on every role route, and asked nothing.
-    let member = instance.member(&admin, "gus", "a fine password! 42").await;
+    let member = instance.member(&admin, "gus", &common::password()).await;
     let cases: Vec<(Method, String, String)> = vec![
         (Method::GET, "/api/roles".to_owned(), String::new()),
         (
@@ -1877,7 +1896,7 @@ async fn a_role_change_answers_on_the_next_request_of_a_live_session() {
     }
     let instance = Instance::new(false).await;
     let admin = instance.sign_in().await;
-    let dana = instance.member(&admin, "dana", "a fine password! 42").await;
+    let dana = instance.member(&admin, "dana", &common::password()).await;
     let me = me_of(&instance, &dana).await;
     assert_eq!(me["is_admin"].as_bool(), Some(false));
     // The admin's own session stays; Dana's reads the new role on its next request, no
@@ -1925,7 +1944,7 @@ async fn a_second_admin_has_every_admin_power_but_not_over_the_first() {
     let instance = Instance::new(false).await;
     let admin = instance.sign_in().await;
     let max = instance
-        .member_role(&admin, "max", "a fine password! 42", 1)
+        .member_role(&admin, "max", &common::password(), 1)
         .await;
     let max_id = user_id(&instance, &admin, "max").await;
     assert!(max_id > 1, "max is not the first account");
@@ -2004,7 +2023,7 @@ async fn a_second_admin_resets_regular_users_and_reset_account_keeps_the_first_a
     let instance = Instance::new(false).await;
     let admin = instance.sign_in().await;
     let max = instance
-        .member_role(&admin, "max", "a fine password! 42", 1)
+        .member_role(&admin, "max", &common::password(), 1)
         .await;
     let (_, otp) = instance.create_user(&admin, "gus").await;
     let gus_cookie = instance.sign_in_as("gus", &otp).await;
@@ -2089,7 +2108,7 @@ async fn totp_start_needs_the_right_password() {
             write(
                 Method::POST,
                 "/api/auth/totp/start",
-                r#"{"password":"not the password"}"#,
+                &format!(r#"{{"password":"{}"}}"#, common::password()),
             ),
             &admin,
         ))
@@ -2100,7 +2119,7 @@ async fn totp_start_needs_the_right_password() {
             write(
                 Method::POST,
                 "/api/auth/totp/start",
-                &format!(r#"{{"password":"{PASSWORD}"}}"#),
+                &format!(r#"{{"password":"{}"}}"#, instance.password),
             ),
             &admin,
         ))
@@ -2127,14 +2146,17 @@ async fn a_pending_secret_does_not_affect_sign_in_until_confirmed() {
             write(
                 Method::POST,
                 "/api/auth/totp/start",
-                &format!(r#"{{"password":"{PASSWORD}"}}"#),
+                &format!(r#"{{"password":"{}"}}"#, instance.password),
             ),
             &admin,
         ))
         .await;
     assert_eq!(started.status(), StatusCode::OK);
     // A pending secret is not two factor yet: a plain sign in still works, no code asked.
-    let body = format!(r#"{{"username":"admin","password":"{PASSWORD}"}}"#);
+    let body = format!(
+        r#"{{"username":"admin","password":"{}"}}"#,
+        instance.password
+    );
     let res = instance
         .send(write(Method::POST, "/api/auth/sign-in", &body))
         .await;
@@ -2148,9 +2170,12 @@ async fn a_pending_secret_does_not_affect_sign_in_until_confirmed() {
 async fn sign_in_needs_the_two_factor_code() {
     let instance = Instance::new(false).await;
     let admin = instance.sign_in().await;
-    let secret = enable_totp(&instance, &admin, PASSWORD).await;
+    let secret = enable_totp(&instance, &admin, &instance.password).await;
     // The password alone asks for a code and starts no session.
-    let body = format!(r#"{{"username":"admin","password":"{PASSWORD}"}}"#);
+    let body = format!(
+        r#"{{"username":"admin","password":"{}"}}"#,
+        instance.password
+    );
     let res = instance
         .send(write(Method::POST, "/api/auth/sign-in", &body))
         .await;
@@ -2162,7 +2187,8 @@ async fn sign_in_needs_the_two_factor_code() {
     // A wrong code is named: the password was already known to be right.
     let good = next_code(&secret);
     let wrong = format!(
-        "{{\"username\":\"admin\",\"password\":\"{PASSWORD}\",\"code\":\"{}\"}}",
+        "{{\"username\":\"admin\",\"password\":\"{}\",\"code\":\"{}\"}}",
+        instance.password,
         good.chars()
             .enumerate()
             .map(|(n, c)| if n == 5 {
@@ -2179,7 +2205,10 @@ async fn sign_in_needs_the_two_factor_code() {
     assert!(res.headers().get(header::SET_COOKIE).is_none());
     assert_eq!(text(res).await, r#"{"error":"Wrong code"}"#);
     // The right code signs in and starts a session.
-    let right = format!(r#"{{"username":"admin","password":"{PASSWORD}","code":"{good}"}}"#);
+    let right = format!(
+        r#"{{"username":"admin","password":"{}","code":"{good}"}}"#,
+        instance.password
+    );
     let res = instance
         .send(write(Method::POST, "/api/auth/sign-in", &right))
         .await;
@@ -2194,9 +2223,12 @@ async fn sign_in_needs_the_two_factor_code() {
 async fn a_two_factor_code_counts_once_when_sent_at_once() {
     let instance = Instance::new(false).await;
     let admin = instance.sign_in().await;
-    let secret = enable_totp(&instance, &admin, PASSWORD).await;
+    let secret = enable_totp(&instance, &admin, &instance.password).await;
     let code = next_code(&secret);
-    let body = format!(r#"{{"username":"admin","password":"{PASSWORD}","code":"{code}"}}"#);
+    let body = format!(
+        r#"{{"username":"admin","password":"{}","code":"{code}"}}"#,
+        instance.password
+    );
     let (a, b) = tokio::join!(
         instance.send(write(Method::POST, "/api/auth/sign-in", &body)),
         instance.send(write(Method::POST, "/api/auth/sign-in", &body)),
@@ -2221,13 +2253,13 @@ async fn a_two_factor_code_counts_once_when_sent_at_once() {
 async fn totp_disable_needs_the_password() {
     let instance = Instance::new(false).await;
     let admin = instance.sign_in().await;
-    let _ = enable_totp(&instance, &admin, PASSWORD).await;
+    let _ = enable_totp(&instance, &admin, &instance.password).await;
     let wrong = instance
         .send(with_cookie(
             write(
                 Method::POST,
                 "/api/auth/totp/disable",
-                r#"{"password":"not the password"}"#,
+                &format!(r#"{{"password":"{}"}}"#, common::password()),
             ),
             &admin,
         ))
@@ -2238,7 +2270,7 @@ async fn totp_disable_needs_the_password() {
             write(
                 Method::POST,
                 "/api/auth/totp/disable",
-                &format!(r#"{{"password":"{PASSWORD}"}}"#),
+                &format!(r#"{{"password":"{}"}}"#, instance.password),
             ),
             &admin,
         ))
@@ -2253,7 +2285,10 @@ async fn totp_disable_needs_the_password() {
         .unwrap();
     assert_eq!((secret, pending, last), (None, None, None));
     // Two factor is off, so the password alone signs in again.
-    let body = format!(r#"{{"username":"admin","password":"{PASSWORD}"}}"#);
+    let body = format!(
+        r#"{{"username":"admin","password":"{}"}}"#,
+        instance.password
+    );
     assert_eq!(
         instance
             .send(write(Method::POST, "/api/auth/sign-in", &body))
@@ -2269,18 +2304,19 @@ async fn reset_clears_two_factor() {
     let admin = instance.sign_in().await;
     let (id, otp) = instance.create_user(&admin, "noor").await;
     let otp_cookie = instance.sign_in_as("noor", &otp).await;
+    let noor_password = common::password();
     let set = instance
         .send(with_cookie(
             write(
                 Method::POST,
                 "/api/auth/password",
-                r#"{"new":"a fine password! 42"}"#,
+                &format!(r#"{{"new":"{noor_password}"}}"#),
             ),
             &otp_cookie,
         ))
         .await;
     let noor = cookie_of(&set);
-    let _ = enable_totp(&instance, &noor, "a fine password! 42").await;
+    let _ = enable_totp(&instance, &noor, &noor_password).await;
     let on: bool = sqlx::query_scalar("SELECT totp_secret IS NOT NULL FROM users WHERE id = ?")
         .bind(id)
         .fetch_one(&instance.state.db)
@@ -2315,7 +2351,7 @@ async fn passkey_start_needs_the_password_and_asks_for_a_resident_key() {
                 write(
                     Method::POST,
                     "/api/auth/passkeys/start",
-                    r#"{"password":"not the password","name":"key"}"#,
+                    &format!(r#"{{"password":"{}","name":"key"}}"#, common::password()),
                 ),
                 "https://aethertap.example",
             ),
@@ -2329,7 +2365,7 @@ async fn passkey_start_needs_the_password_and_asks_for_a_resident_key() {
                 write(
                     Method::POST,
                     "/api/auth/passkeys/start",
-                    &format!(r#"{{"password":"{PASSWORD}","name":"key"}}"#),
+                    &format!(r#"{{"password":"{}","name":"key"}}"#, instance.password),
                 ),
                 "https://aethertap.example",
             ),
@@ -2351,7 +2387,10 @@ async fn passkey_start_needs_the_password_and_asks_for_a_resident_key() {
                 write(
                     Method::POST,
                     "/api/auth/passkeys/start",
-                    &format!(r#"{{"password":"{PASSWORD}","name":"{long_name}"}}"#),
+                    &format!(
+                        r#"{{"password":"{}","name":"{long_name}"}}"#,
+                        instance.password
+                    ),
                 ),
                 "https://aethertap.example",
             ),
@@ -2370,7 +2409,7 @@ async fn passkey_routes_without_an_origin_are_refused() {
             write(
                 Method::POST,
                 "/api/auth/passkeys/start",
-                &format!(r#"{{"password":"{PASSWORD}","name":"key"}}"#),
+                &format!(r#"{{"password":"{}","name":"key"}}"#, instance.password),
             ),
             &admin,
         ))
@@ -2390,7 +2429,7 @@ async fn the_passkey_relying_party_comes_from_the_origin_not_the_host() {
     let mut req = write(
         Method::POST,
         "/api/auth/passkeys/start",
-        &format!(r#"{{"password":"{PASSWORD}","name":"key"}}"#),
+        &format!(r#"{{"password":"{}","name":"key"}}"#, instance.password),
     );
     req.headers_mut()
         .insert(header::HOST, "wrong.example".parse().unwrap());
@@ -2436,17 +2475,57 @@ async fn passkey_sign_in_finish_is_refused_and_counted() {
 }
 
 #[tokio::test]
+async fn every_passkey_sign_in_failure_says_the_same_one_thing() {
+    let instance = Instance::new(false).await;
+    // A ceremony of its own, so each refusal below is the one the attempt itself earns.
+    let start = instance
+        .send(with_origin(
+            write(Method::POST, "/api/auth/passkey/sign-in/start", "{}"),
+            "https://aethertap.example",
+        ))
+        .await;
+    assert_eq!(start.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_str(&text(start).await).unwrap();
+    let ceremony = body["ceremony"].as_str().unwrap().to_owned();
+    // An unknown ceremony, a credential that is not one, and one that parses but names no
+    // user of this server: every failure says the one refusal, never "Not signed in".
+    for credential in [
+        serde_json::json!({"ceremony": "no-such-ceremony", "credential": {}}),
+        serde_json::json!({"ceremony": ceremony, "credential": {}}),
+        serde_json::json!({"ceremony": ceremony, "credential": {"type": "public-key", "id": "no-such-key", "rawId": "no-such-key", "response": {"authenticatorData": "no-such", "clientExtensionResults": {}, "signature": "no-such", "userHandle": "no-such"}}}),
+    ] {
+        let res = instance
+            .send(with_origin(
+                write(
+                    Method::POST,
+                    "/api/auth/passkey/sign-in/finish",
+                    &credential.to_string(),
+                ),
+                "https://aethertap.example",
+            ))
+            .await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{credential}");
+        assert_eq!(
+            text(res).await,
+            r#"{"error":"That passkey does not work here"}"#,
+            "{credential}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn only_your_own_passkey_can_be_removed() {
     let instance = Instance::new(false).await;
     let admin = instance.sign_in().await;
     let (_, otp) = instance.create_user(&admin, "liam").await;
     let otp_cookie = instance.sign_in_as("liam", &otp).await;
+    let liam_password = common::password();
     let set = instance
         .send(with_cookie(
             write(
                 Method::POST,
                 "/api/auth/password",
-                r#"{"new":"a fine password! 42"}"#,
+                &format!(r#"{{"new":"{liam_password}"}}"#),
             ),
             &otp_cookie,
         ))
@@ -2472,7 +2551,7 @@ async fn only_your_own_passkey_can_be_removed() {
             write(
                 Method::DELETE,
                 &format!("/api/auth/passkeys/{passkey_id}"),
-                &format!(r#"{{"password":"{PASSWORD}"}}"#),
+                &format!(r#"{{"password":"{}"}}"#, instance.password),
             ),
             &admin,
         ))
@@ -2484,7 +2563,7 @@ async fn only_your_own_passkey_can_be_removed() {
             write(
                 Method::DELETE,
                 &format!("/api/auth/passkeys/{passkey_id}"),
-                r#"{"password":"a fine password! 42"}"#,
+                &format!(r#"{{"password":"{liam_password}"}}"#),
             ),
             &liam,
         ))
@@ -2627,7 +2706,7 @@ async fn another_user_cannot_finish_a_registration_they_did_not_start() {
             write(
                 Method::POST,
                 "/api/auth/password",
-                r#"{"new":"a fine password! 42"}"#,
+                &format!(r#"{{"new":"{}"}}"#, common::password()),
             ),
             &otp_cookie,
         ))
@@ -2641,7 +2720,7 @@ async fn another_user_cannot_finish_a_registration_they_did_not_start() {
                 write(
                     Method::POST,
                     "/api/auth/passkeys/start",
-                    &format!(r#"{{"password":"{PASSWORD}","name":"key"}}"#),
+                    &format!(r#"{{"password":"{}","name":"key"}}"#, instance.password),
                 ),
                 "https://aethertap.example",
             ),
@@ -2651,7 +2730,21 @@ async fn another_user_cannot_finish_a_registration_they_did_not_start() {
     assert_eq!(started.status(), StatusCode::OK);
     let body: serde_json::Value = serde_json::from_str(&text(started).await).unwrap();
     let ceremony = body["ceremony"].as_str().unwrap().to_owned();
-    let finish_body = serde_json::json!({ "ceremony": ceremony, "credential": {} }).to_string();
+    // A credential of the shape the browser sends, but one no authenticator made: the refusal
+    // below is about whose ceremony it is, not about the credential's shape.
+    let finish_body = serde_json::json!({
+        "ceremony": ceremony,
+        "credential": {
+            "type": "public-key",
+            "id": "no-such-key",
+            "rawId": "AQID",
+            "response": {
+                "attestationObject": "AQID",
+                "clientDataJSON": "AQID"
+            }
+        }
+    })
+    .to_string();
 
     // Liam finishing the admin's ceremony is refused and reads as gone.
     let stolen = instance
@@ -2697,7 +2790,7 @@ async fn claiming_a_new_instance_names_the_admin() {
             write(
                 Method::POST,
                 "/api/auth/password",
-                r#"{"new":"a much better password","username":"a b"}"#,
+                &format!(r#"{{"new":"{}","username":"a b"}}"#, common::password()),
             ),
             &cookie,
         ))
@@ -2716,7 +2809,7 @@ async fn claiming_a_new_instance_names_the_admin() {
             write(
                 Method::POST,
                 "/api/auth/password",
-                r#"{"new":"a much better password","username":"ZED"}"#,
+                &format!(r#"{{"new":"{}","username":"ZED"}}"#, common::password()),
             ),
             &cookie,
         ))
@@ -2746,12 +2839,13 @@ async fn claiming_a_new_instance_names_the_admin() {
     assert_eq!(row.0, "admin");
     assert!(row.1);
     // The claim with a name and a password saves them together.
+    let chosen = common::password();
     let res = instance
         .send(with_cookie(
             write(
                 Method::POST,
                 "/api/auth/password",
-                r#"{"new":"a much better password","username":"wizard"}"#,
+                &format!(r#"{{"new":"{chosen}","username":"wizard"}}"#),
             ),
             &cookie,
         ))
@@ -2767,15 +2861,13 @@ async fn claiming_a_new_instance_names_the_admin() {
             .send(write(
                 Method::POST,
                 "/api/auth/sign-in",
-                r#"{"username":"admin","password":"a much better password"}"#
+                &format!(r#"{{"username":"admin","password":"{chosen}"}}"#)
             ))
             .await
             .status(),
         StatusCode::UNAUTHORIZED
     );
-    instance
-        .sign_in_as("wizard", "a much better password")
-        .await;
+    instance.sign_in_as("wizard", &chosen).await;
 }
 
 #[tokio::test]
@@ -2791,7 +2883,7 @@ async fn an_ordinary_user_cannot_name_itself_while_claiming() {
             write(
                 Method::POST,
                 "/api/auth/password",
-                r#"{"new":"a fine password! 42","username":"gustavo"}"#,
+                &format!(r#"{{"new":"{}","username":"gustavo"}}"#, common::password()),
             ),
             &cookie,
         ))
@@ -2807,7 +2899,7 @@ async fn an_ordinary_user_cannot_name_itself_while_claiming() {
             write(
                 Method::POST,
                 "/api/auth/password",
-                r#"{"new":"a fine password! 42","username":"a b"}"#,
+                &format!(r#"{{"new":"{}","username":"a b"}}"#, common::password()),
             ),
             &cookie,
         ))
@@ -2843,7 +2935,7 @@ async fn an_ordinary_user_cannot_name_itself_while_claiming() {
             write(
                 Method::POST,
                 "/api/auth/password",
-                r#"{"new":"woven slate violets! 42","username":"hacker"}"#,
+                &format!(r#"{{"new":"{}","username":"hacker"}}"#, common::password()),
             ),
             &cookie,
         ))
@@ -2880,7 +2972,7 @@ async fn the_first_account_cannot_rename_itself_after_its_name_is_confirmed() {
             write(
                 Method::POST,
                 "/api/auth/password",
-                r#"{"new":"woven slate violets! 42","username":"wizard"}"#,
+                &format!(r#"{{"new":"{}","username":"wizard"}}"#, common::password()),
             ),
             &cookie,
         ))
@@ -2893,21 +2985,21 @@ async fn the_first_account_cannot_rename_itself_after_its_name_is_confirmed() {
     // The reset printed a one-time password the test cannot read; a known one takes its place,
     // which is the state the sign in sees.
     let hash: PasswordHash = Argon2::default()
-        .hash_password(PASSWORD.as_bytes())
+        .hash_password(instance.password.as_bytes())
         .unwrap();
     sqlx::query("UPDATE users SET password_hash = ? WHERE id = 1")
         .bind(hash.to_string())
         .execute(&instance.state.db)
         .await
         .unwrap();
-    let cookie = instance.sign_in_as("wizard", PASSWORD).await;
+    let cookie = instance.sign_in_as("wizard", &instance.password).await;
     // The claim carries a new name; the confirmed name does not move.
     let res = instance
         .send(with_cookie(
             write(
                 Method::POST,
                 "/api/auth/password",
-                r#"{"new":"an even better password! 42","username":"hacker"}"#,
+                &format!(r#"{{"new":"{}","username":"hacker"}}"#, common::password()),
             ),
             &cookie,
         ))
@@ -2928,7 +3020,7 @@ async fn the_first_account_answers_for_its_name_once() {
     assert_eq!(me["username"], "admin");
     assert_eq!(me["must_choose_name"], true);
     // A member is never asked, and the route refuses them.
-    let gus = instance.member(&admin, "gus", "a fine password! 42").await;
+    let gus = instance.member(&admin, "gus", &common::password()).await;
     let res = instance
         .send(with_cookie(
             write(Method::POST, "/api/auth/name", r#"{"username":"gus2"}"#),
@@ -3010,7 +3102,8 @@ async fn each_account_keeps_how_the_app_looks() {
     let instance = Instance::new(false).await;
     let admin = instance.sign_in().await;
     // A new account starts on the device's own look.
-    let dana = instance.member(&admin, "dana", "a fine password! 42").await;
+    let dana_password = common::password();
+    let dana = instance.member(&admin, "dana", &dana_password).await;
     assert_eq!(me_of(&instance, &dana).await["look"], "device");
     // Saving a look answers 204 with no body, and the saved look answers every Me of the
     // account: the live session and a fresh sign in.
@@ -3027,7 +3120,7 @@ async fn each_account_keeps_how_the_app_looks() {
         .send(write(
             Method::POST,
             "/api/auth/sign-in",
-            r#"{"username":"dana","password":"a fine password! 42"}"#,
+            &format!(r#"{{"username":"dana","password":"{dana_password}"}}"#),
         ))
         .await;
     assert_eq!(res.status(), StatusCode::OK);
@@ -3066,10 +3159,11 @@ async fn each_account_keeps_how_the_app_looks() {
 async fn the_admin_renames_a_user_and_nothing_else_moves() {
     let instance = Instance::new(false).await;
     let admin = instance.sign_in().await;
-    let gus_cookie = instance.member(&admin, "gus", "a fine password! 42").await;
+    let gus_password = common::password();
+    let gus_cookie = instance.member(&admin, "gus", &gus_password).await;
     let gus_id = user_id(&instance, &admin, "gus").await;
     let max_cookie = instance
-        .member_role(&admin, "max", "a fine password! 42", 1)
+        .member_role(&admin, "max", &common::password(), 1)
         .await;
     let max_id = user_id(&instance, &admin, "max").await;
     let rename = |cookie: &str, id: i64, name: &str| {
@@ -3139,13 +3233,13 @@ async fn the_admin_renames_a_user_and_nothing_else_moves() {
     .unwrap();
     assert_eq!(me["username"], "gustavo");
     // The same password opens the account under the new name, and not the old one.
-    instance.sign_in_as("gustavo", "a fine password! 42").await;
+    instance.sign_in_as("gustavo", &gus_password).await;
     assert_eq!(
         instance
             .send(write(
                 Method::POST,
                 "/api/auth/sign-in",
-                r#"{"username":"gus","password":"a fine password! 42"}"#
+                &format!(r#"{{"username":"gus","password":"{gus_password}"}}"#)
             ))
             .await
             .status(),
@@ -3157,7 +3251,11 @@ async fn the_admin_renames_a_user_and_nothing_else_moves() {
             write(
                 Method::POST,
                 "/api/auth/password",
-                r#"{"current":"a fine password! 42","new":"woven slate violets! 42","username":"hacker"}"#,
+                &format!(
+                    r#"{{"current":"{}","new":"{}","username":"hacker"}}"#,
+                    gus_password,
+                    common::password()
+                ),
             ),
             &gus_cookie,
         ))
@@ -3389,7 +3487,7 @@ async fn a_sign_in_with_a_device_name_lists_it_and_one_without_lists_none() {
     let list: serde_json::Value = serde_json::from_str(&text(res).await).unwrap();
     assert_eq!(list.as_array().unwrap().len(), 0);
     // A sign in that names its device lists it, with its name and last use.
-    sign_in_with_device(&instance, "admin", PASSWORD, "Pixel 10").await;
+    sign_in_with_device(&instance, "admin", &instance.password, "Pixel 10").await;
     let res = instance.send(get("/api/devices", Some(&admin))).await;
     let list: serde_json::Value = serde_json::from_str(&text(res).await).unwrap();
     assert_eq!(list.as_array().unwrap().len(), 1);
@@ -3404,9 +3502,12 @@ async fn a_sign_in_with_a_device_name_lists_it_and_one_without_lists_none() {
 async fn with_two_factor_on_only_the_sign_in_with_the_code_writes_the_device() {
     let instance = Instance::new(false).await;
     let admin = instance.sign_in().await;
-    let secret = enable_totp(&instance, &admin, PASSWORD).await;
+    let secret = enable_totp(&instance, &admin, &instance.password).await;
     // The first answer asks for a code and starts no session, so it writes no device.
-    let body = format!(r#"{{"username":"admin","password":"{PASSWORD}","device":"Pixel 10"}}"#);
+    let body = format!(
+        r#"{{"username":"admin","password":"{}","device":"Pixel 10"}}"#,
+        instance.password
+    );
     let res = instance
         .send(write(Method::POST, "/api/auth/sign-in", &body))
         .await;
@@ -3422,7 +3523,8 @@ async fn with_two_factor_on_only_the_sign_in_with_the_code_writes_the_device() {
             Method::POST,
             "/api/auth/sign-in",
             &format!(
-                r#"{{"username":"admin","password":"{PASSWORD}","device":"Pixel 10","code":"{code}"}}"#
+                r#"{{"username":"admin","password":"{}","device":"Pixel 10","code":"{code}"}}"#,
+                instance.password
             ),
         ))
         .await;
@@ -3446,13 +3548,16 @@ async fn a_refused_sign_in_and_a_name_of_only_spaces_write_no_device() {
         .send(write(
             Method::POST,
             "/api/auth/sign-in",
-            r#"{"username":"admin","password":"not the password","device":"Pixel 10"}"#,
+            &format!(
+                r#"{{"username":"admin","password":"{}","device":"Pixel 10"}}"#,
+                common::password()
+            ),
         ))
         .await;
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(device_count(&instance).await, 0);
     // A name of only spaces never refuses a sign in, but writes no row.
-    sign_in_with_device(&instance, "admin", PASSWORD, "   ").await;
+    sign_in_with_device(&instance, "admin", &instance.password, "   ").await;
     assert_eq!(device_count(&instance).await, 0);
 }
 
@@ -3461,7 +3566,7 @@ async fn a_long_device_name_is_kept_at_sixty_characters() {
     let instance = Instance::new(false).await;
     let admin = instance.sign_in().await;
     // A long name never refuses a sign in; it is kept at the cap.
-    sign_in_with_device(&instance, "admin", PASSWORD, &"x".repeat(200)).await;
+    sign_in_with_device(&instance, "admin", &instance.password, &"x".repeat(200)).await;
     let list: serde_json::Value =
         serde_json::from_str(&text(instance.send(get("/api/devices", Some(&admin))).await).await)
             .unwrap();
@@ -3473,7 +3578,7 @@ async fn a_long_device_name_is_kept_at_sixty_characters() {
 #[tokio::test]
 async fn signing_out_removes_the_device() {
     let instance = Instance::new(false).await;
-    let cookie = sign_in_with_device(&instance, "admin", PASSWORD, "Pixel 10").await;
+    let cookie = sign_in_with_device(&instance, "admin", &instance.password, "Pixel 10").await;
     let res = instance
         .send(with_cookie(
             write(Method::POST, "/api/auth/sign-out", "{}"),
@@ -3497,7 +3602,7 @@ async fn a_phone_that_sets_its_own_password_keeps_its_device() {
             write(
                 Method::POST,
                 "/api/auth/password",
-                r#"{"new":"a fine password! 42"}"#,
+                &format!(r#"{{"new":"{}"}}"#, common::password()),
             ),
             &cookie,
         ))
@@ -3522,26 +3627,31 @@ async fn changing_the_password_keeps_the_callers_device_and_drops_the_others() {
     let (_, otp) = instance.create_user(&admin, "liam").await;
     // Liam sets his own password first, from a session that names no device.
     let plain = instance.sign_in_as("liam", &otp).await;
+    let liam_password = common::password();
     let res = instance
         .send(with_cookie(
             write(
                 Method::POST,
                 "/api/auth/password",
-                r#"{"new":"a fine password! 42"}"#,
+                &format!(r#"{{"new":"{liam_password}"}}"#),
             ),
             &plain,
         ))
         .await;
     assert_eq!(res.status(), StatusCode::OK);
     // Two devices of the same user: the one he changes the password from, and another.
-    let _other = sign_in_with_device(&instance, "liam", "a fine password! 42", "Pixel 10").await;
-    let caller = sign_in_with_device(&instance, "liam", "a fine password! 42", "Tablet 9").await;
+    let _other = sign_in_with_device(&instance, "liam", &liam_password, "Pixel 10").await;
+    let caller = sign_in_with_device(&instance, "liam", &liam_password, "Tablet 9").await;
     let res = instance
         .send(with_cookie(
             write(
                 Method::POST,
                 "/api/auth/password",
-                r#"{"current":"a fine password! 42","new":"another fine password! 42"}"#,
+                &format!(
+                    r#"{{"current":"{}","new":"{}"}}"#,
+                    liam_password,
+                    common::password()
+                ),
             ),
             &caller,
         ))
@@ -3564,7 +3674,7 @@ async fn changing_the_password_keeps_the_callers_device_and_drops_the_others() {
 async fn a_removed_devices_cookie_no_longer_works() {
     let instance = Instance::new(false).await;
     let admin = instance.sign_in().await;
-    let cookie = sign_in_with_device(&instance, "admin", PASSWORD, "Pixel 10").await;
+    let cookie = sign_in_with_device(&instance, "admin", &instance.password, "Pixel 10").await;
     let list: serde_json::Value =
         serde_json::from_str(&text(instance.send(get("/api/devices", Some(&admin))).await).await)
             .unwrap();
@@ -3596,10 +3706,10 @@ async fn a_removed_devices_cookie_no_longer_works() {
 async fn another_users_device_cannot_be_listed_or_removed() {
     let instance = Instance::new(false).await;
     let admin = instance.sign_in().await;
-    let liam = instance.member(&admin, "liam", "a fine password! 42").await;
+    let liam_password = common::password();
+    let liam = instance.member(&admin, "liam", &liam_password).await;
     // Liam signs in under his own device name.
-    let liam_cookie =
-        sign_in_with_device(&instance, "liam", "a fine password! 42", "Liam's Pixel").await;
+    let liam_cookie = sign_in_with_device(&instance, "liam", &liam_password, "Liam's Pixel").await;
     let liam_id: i64 =
         sqlx::query_scalar!(r#"SELECT id AS "id!" FROM users WHERE username = 'liam'"#)
             .fetch_one(&instance.state.db)
@@ -3663,7 +3773,8 @@ async fn read_json(instance: &Instance, path: &str, cookie: &str) -> serde_json:
 async fn required_two_factor_holds_the_next_sign_in_until_it_is_on() {
     let instance = Instance::new(false).await;
     let admin = instance.sign_in().await;
-    let before = instance.member(&admin, "dana", "a fine password! 42").await;
+    let dana_password = common::password();
+    let before = instance.member(&admin, "dana", &dana_password).await;
     set(&instance, &admin, r#"{"require_totp":true}"#).await;
     // A session from before goes on as it was.
     let status = |cookie: String| {
@@ -3677,12 +3788,13 @@ async fn required_two_factor_holds_the_next_sign_in_until_it_is_on() {
     };
     assert_eq!(status(before).await, StatusCode::OK);
     // The next sign in can do nothing but set two factor up.
-    let held = instance.sign_in_as("dana", "a fine password! 42").await;
+    let held = instance.sign_in_as("dana", &dana_password).await;
     let me = read_json(&instance, "/api/auth/me", &held).await;
     assert_eq!(me["must_set_totp"], true);
     assert_eq!(status(held.clone()).await, StatusCode::FORBIDDEN);
+    let refused_new = format!(r#"{{"new":"{}"}}"#, common::password());
     for (method, path, body) in [
-        (Method::POST, "/api/auth/password", r#"{"new":"x"}"#),
+        (Method::POST, "/api/auth/password", refused_new.as_str()),
         (Method::GET, "/api/devices", "{}"),
     ] {
         let req = with_cookie(write(method, path, body), &held);
@@ -3693,24 +3805,25 @@ async fn required_two_factor_holds_the_next_sign_in_until_it_is_on() {
         );
     }
     // It has just signed in, so the password is not asked again; once on, the app opens.
-    let secret = enable_totp(&instance, &held, "").await;
+    let secret = enable_totp(&instance, &held, <&str>::default()).await;
     assert_eq!(status(held.clone()).await, StatusCode::OK);
     assert_eq!(
         read_json(&instance, "/api/auth/me", &held).await["must_set_totp"],
         false
     );
     // It cannot be turned off again while it is required.
-    let off = r#"{"password":"a fine password! 42"}"#;
+    let off = format!(r#"{{"password":"{dana_password}"}}"#);
     let res = instance
         .send(with_cookie(
-            write(Method::POST, "/api/auth/totp/disable", off),
+            write(Method::POST, "/api/auth/totp/disable", &off),
             &held,
         ))
         .await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
     // With two factor on, the next sign in is an ordinary one.
     let body = format!(
-        r#"{{"username":"dana","password":"a fine password! 42","code":"{}"}}"#,
+        r#"{{"username":"dana","password":"{}","code":"{}"}}"#,
+        dana_password,
         next_code(&secret)
     );
     let res = instance
@@ -3734,7 +3847,7 @@ async fn a_new_user_sets_a_password_then_two_factor() {
             write(
                 Method::POST,
                 "/api/auth/password",
-                r#"{"new":"a fine password! 42"}"#,
+                &format!(r#"{{"new":"{}"}}"#, common::password()),
             ),
             &first,
         ))
@@ -3772,7 +3885,10 @@ async fn with_a_proxy_set_only_it_connects_and_visitors_are_counted_apart() {
         write(
             Method::POST,
             "/api/auth/sign-in",
-            r#"{"username":"admin","password":"wrong"}"#,
+            &format!(
+                r#"{{"username":"admin","password":"{}"}}"#,
+                common::password()
+            ),
         )
     };
     // One visitor runs out of attempts, changing what they claim to be each time.
@@ -3784,7 +3900,10 @@ async fn with_a_proxy_set_only_it_connects_and_visitors_are_counted_apart() {
     let res = from(caddy, "203.0.113.7", wrong()).await;
     assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
     // Everyone else still signs in.
-    let right = format!(r#"{{"username":"admin","password":"{PASSWORD}"}}"#);
+    let right = format!(
+        r#"{{"username":"admin","password":"{}"}}"#,
+        instance.password
+    );
     let res = from(
         caddy,
         "203.0.113.8",
@@ -3933,7 +4052,7 @@ async fn a_chosen_cover_answers_everywhere_and_clears() {
     let instance = Instance::new(false).await;
     let owner = instance.sign_in().await;
     let deck = instance.new_deck(&owner, "Covered").await;
-    let other = instance.member(&owner, "dana", "a fine password! 42").await;
+    let other = instance.member(&owner, "dana", &common::password()).await;
     seed_cover_card(&instance, deck).await;
 
     // The deck itself answers only what is chosen, which is none yet; the lists answer the
@@ -3983,7 +4102,7 @@ async fn chosen_cover_leaves_updated_at_alone_and_is_the_owners_to_set() {
     let instance = Instance::new(false).await;
     let owner = instance.sign_in().await;
     let deck = instance.new_deck(&owner, "Timed Cover").await;
-    let other = instance.member(&owner, "dana", "a fine password! 42").await;
+    let other = instance.member(&owner, "dana", &common::password()).await;
 
     let chosen =
         "/img/scryfall/large/front/00/04/0004ea4a-0c34-4e11-83cb-bf775b19d4a8.jpg#crop=0,0,1,1";
@@ -4041,10 +4160,14 @@ async fn wrong_deck_art_addresses_are_refused_and_change_nothing() {
     // as they keep their order after it.
     let uuid = "11111111-2222-3333-4444-555555555555";
     let with_card = format!("/img/mpc/a?w=1200#crop=0,0,1,1;card={uuid}");
+    // The picture's ending may be on the address or off; both are the same picture.
+    let with_card_jpg = format!("/img/mpc/a.jpg?w=1200#crop=0,0,1,1;card={uuid}");
     let accepted = [
         "/img/mpc/a?w=1200#crop=0,0,1,1",
         "/img/mpc/a?w=1200#crop=0.1,0.1,0.8,0.4;seat=0.5,0.4",
         with_card.as_str(),
+        "/img/mpc/a.jpg?w=1200#crop=0,0,1,1",
+        with_card_jpg.as_str(),
     ];
     for one in accepted {
         let (status, _) = patch_deck(
@@ -4071,6 +4194,8 @@ async fn wrong_deck_art_addresses_are_refused_and_change_nothing() {
         "/img/scryfall/large/front/../04/0004ea4a-0c34-4e11-83cb-bf775b19d4a8.jpg#crop=0,0,1,1",
         "javascript:alert(1)#crop=0,0,1,1",
         "/img/mpc/\"?w=1200#crop=0,0,1,1",
+        // The ending is taken off once; a second one is no id.
+        "/img/mpc/a.jpg.jpg?w=1200#crop=0,0,1,1",
         "/img/mpc/a?w=1200#list=0,0",
         "/img/mpc/a?w=1200#crop=0,0,1,2",
         "/img/mpc/a?w=1200#crop=0,0,1e-3,1",
@@ -4111,7 +4236,7 @@ async fn another_users_deck_reads_without_tags_or_misses() {
     let (status, _) = patch_deck(&instance, &owner, deck, r#"{"tags":["beta","alpha"]}"#).await;
     assert_eq!(status, StatusCode::OK);
 
-    let other = instance.member(&owner, "dana", "a fine password! 42").await;
+    let other = instance.member(&owner, "dana", &common::password()).await;
     // Every deck reads to every signed-in user, with the tags and the misses held back.
     let res = instance
         .send(get(&format!("/api/decks/{deck}"), Some(&other)))
@@ -4133,12 +4258,8 @@ async fn another_users_deck_reads_without_tags_or_misses() {
 async fn the_others_list_holds_other_peoples_decks() {
     let instance = Instance::new(false).await;
     let owner = instance.sign_in().await;
-    let gus = instance
-        .member(&owner, "gus", "another correct horse")
-        .await;
-    let liam = instance
-        .member(&owner, "liam", "yet another correct horse")
-        .await;
+    let gus = instance.member(&owner, "gus", &common::password()).await;
+    let liam = instance.member(&owner, "liam", &common::password()).await;
     let liam_id = user_id(&instance, &owner, "liam").await;
     // The owner holds one deck; gus holds two; liam one.
     instance.new_deck(&owner, "Mine").await;

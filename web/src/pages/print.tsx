@@ -17,11 +17,11 @@ import { toast } from 'sonner'
 
 import { Loading } from '@/components/aethertap'
 import { ArtBar, FindArt, type Finding } from '@/components/art-bar'
-import { ArtDialog } from '@/components/art-dialog'
 import { CardDialog } from '@/components/card-dialog'
 import { ExportBar } from '@/components/export-bar'
 import { Notice, Page, PageHeader } from '@/components/layout'
 import { UnlockDialog } from '@/components/preset-bar'
+import { PrintArt } from '@/components/print-art'
 import { GuidesPanel, PagePanel, PresetPanel, UpscalePanel } from '@/components/print-panels'
 import { SheetView } from '@/components/sheet-view'
 import {
@@ -53,12 +53,14 @@ import { useLockedPreset, withPageSetup } from '@/lib/presets'
 import {
   PRINTS,
   draftUnsaved,
+  leaveAsks,
   printKey,
+  takePrint,
+  takeRead,
   usePrint,
   usePrintChange,
   wheelZoom,
   withAutoDpi,
-  withPickedCards,
   type Print,
   type Slot,
   type Slots,
@@ -71,7 +73,9 @@ const prefersStill = () => window.matchMedia('(prefers-reduced-motion: reduce)')
 export function PrintPage() {
   const id = Number(useParams().id)
   const print = usePrint(id)
-  if (print.isError)
+  // An error with the print still on screen leaves it there; only a failure with nothing to show
+  // replaces the page, and the art picked but not saved stays.
+  if (print.isLoadingError)
     return (
       <Page>
         <Notice tone="bad">{errorText(print.error)}</Notice>
@@ -87,12 +91,40 @@ export function PrintPage() {
 }
 
 function PrintView({ print }: { print: Print }) {
-  const change = usePrintChange(print.id)
   // A print somebody sent is only to look at and export.
   const received = print.received
   // The layout edits on screen at once and saves a moment after the last change.
   const [sheet, setSheet] = useState(print.sheet)
   const timer = useRef<number | undefined>(undefined)
+  // Slots on screen are a draft. Every slot edit waits for Save; nothing is sent until then.
+  const [savedSlots, setSavedSlots] = useState<Slots>(print.slots)
+  const [draftSlots, setDraftSlots] = useState<Slots>(print.slots)
+  // The print as the page took it in, for the take-in below and the reads compared against it.
+  const taken = useRef(print)
+  useEffect(() => {
+    takePrint(print.id, taken.current)
+  }, [print.id])
+  // A read of the print moves the moment on only when it carries the cards, art and layout the
+  // page last took in or saved, and a newer moment.
+  useEffect(() => {
+    takeRead(print.id, print)
+  }, [print])
+  // The Reload of a refusal: the print is read from the server again and taken as it is; the art
+  // not saved stays on screen until it is pressed, and goes with the copy it was made on.
+  const reload = () => {
+    // A layout edit still waiting to save goes with the draft it was made on.
+    window.clearTimeout(timer.current)
+    void queryClient
+      .fetchQuery({ queryKey: printKey(print.id), queryFn: () => api<Print>(`/api/prints/${print.id}`) })
+      .then((fresh) => {
+        takePrint(print.id, fresh)
+        setSheet(fresh.sheet)
+        setSavedSlots(fresh.slots)
+        setDraftSlots(fresh.slots)
+      })
+      .catch((error) => toast.error(errorText(error)))
+  }
+  const change = usePrintChange(print.id, reload)
   const editSheet = (next: Sheet) => {
     setSheet(next)
     window.clearTimeout(timer.current)
@@ -106,12 +138,6 @@ function PrintView({ print }: { print: Print }) {
     setSheet(next)
     change.mutate({ sheet: withAutoDpi(next, draftSlots), preset_id: p.id })
   }
-  // Slots on screen are a draft. Every slot edit waits for Save; nothing is sent until then.
-  const [savedSlots, setSavedSlots] = useState<Slots>(print.slots)
-  const [draftSlots, setDraftSlots] = useState<Slots>(print.slots)
-  // Printings picked in the art dialog that the save has not brought back yet, by id: the draft
-  // slots already name them, so the page shows them until then.
-  const [picked, setPicked] = useState<Record<string, CardView>>({})
   // The layout is saved a moment after its change, by when the art may have changed too.
   const draft = useRef(draftSlots)
   useEffect(() => {
@@ -127,13 +153,15 @@ function PrintView({ print }: { print: Print }) {
     setSavedSlots(saved.slots)
   }
   // Everything reads the draft, not the saved slots.
-  const shown = useMemo(
-    () => ({ ...print, slots: draftSlots, cards: withPickedCards(print, picked) }),
-    [print, draftSlots, picked],
-  )
-  // Leaving with unsaved art asks first: a blocked in-app navigation needs a confirmation.
-  const blocker = useBlocker(
-    ({ currentLocation, nextLocation }) => unsaved && currentLocation.pathname !== nextLocation.pathname,
+  const shown = useMemo(() => ({ ...print, slots: draftSlots }), [print, draftSlots])
+  // Leaving with unsaved art asks first: a blocked in-app navigation needs a confirmation. A
+  // delete is done and the print is gone, so leaving does not ask.
+  const deleted = useRef(false)
+  const markDeleted = () => {
+    deleted.current = true
+  }
+  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
+    leaveAsks(deleted.current, unsaved, currentLocation.pathname !== nextLocation.pathname),
   )
   useEffect(() => {
     if (!unsaved) return
@@ -217,7 +245,7 @@ function PrintView({ print }: { print: Print }) {
         <span className="text-xs text-ink-faint max-md:hidden">{size}</span>
         {received ? null : <SortMenu print={shown} onSort={setDraftSlots} disabled={finding !== null} />}
         <ZoomControl zoom={zoom} onZoom={setZoom} />
-        {received ? null : <PrintOptions print={print} />}
+        {received ? null : <PrintOptions print={print} onDeleted={markDeleted} />}
       </PageHeader>
       {received ? null : (
         <ArtBar
@@ -304,13 +332,7 @@ function PrintView({ print }: { print: Print }) {
           )}
         </div>
       </div>
-      {received ? null : (
-        <ArtDialog
-          print={shown}
-          onSlots={setDraftSlots}
-          onPrinting={(card) => setPicked((prev) => ({ ...prev, [card.id]: card }))}
-        />
-      )}
+      {received ? null : <PrintArt print={shown} onSlots={setDraftSlots} />}
       {/* Leaving the print with unsaved art asks first. */}
       <AlertDialog
         open={blocker.state === 'blocked'}
@@ -467,7 +489,7 @@ function ZoomControl({ zoom, onZoom }: { zoom: number; onZoom: (z: number) => vo
   )
 }
 
-function PrintOptions({ print }: { print: Print }) {
+function PrintOptions({ print, onDeleted }: { print: Print; onDeleted: () => void }) {
   const navigate = useNavigate()
   const change = usePrintChange(print.id)
   const [renaming, setRenaming] = useState(false)
@@ -476,6 +498,8 @@ function PrintOptions({ print }: { print: Print }) {
   const remove = useMutation({
     mutationFn: () => api<{ removed: boolean }>(`/api/prints/${print.id}`, { method: 'DELETE' }),
     onSuccess: () => {
+      // The print is gone: leaving does not ask about art it no longer holds.
+      onDeleted()
       queryClient.removeQueries({ queryKey: printKey(print.id) })
       void queryClient.invalidateQueries({ queryKey: PRINTS })
       navigate(print.deck_id ? `/decks/${print.deck_id}` : '/decks')

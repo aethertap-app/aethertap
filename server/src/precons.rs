@@ -16,8 +16,6 @@ use crate::auth::Session;
 use crate::decklist::{Board, Line};
 use crate::error::{AppError, AppResult};
 use crate::outside::{Freshness, Request, Source};
-use crate::settings::{self, Setting};
-use crate::time::now;
 use crate::{decks, scryfall};
 
 const API: &str = "https://mtgjson.com/api/v5";
@@ -270,59 +268,32 @@ pub async fn create(
         });
     };
     let boards = boards_of(data);
-    let found = scryfall::by_ids(outside, &wanted_ids(&boards)).await?;
+    let found = scryfall::by_ids(outside, &wanted_ids(&boards), false).await?;
     let by_id: std::collections::HashMap<&str, &Value> = found
         .iter()
         .filter_map(|c| c.get("id").and_then(Value::as_str).map(|id| (id, c)))
         .collect();
-    let (lines, misses) = placed(&boards, &by_id);
-    let auto_tokens = settings::load(&state.db)
-        .await?
-        .get(Setting::AutoTokens.key())
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let mut matched = Vec::with_capacity(lines.len());
-    let mut makers = Vec::new();
-    for (line, board, card) in &lines {
-        matched.push((line, *board, scryfall::keep(&state.db, card).await?));
-        if auto_tokens {
-            makers.push(Value::clone(card));
-        }
-    }
+    let (placed_lines, misses) = placed(&boards, &by_id);
     // The deck's own name, cut to the app's limit; the format is commander when the commander
     // board holds a card, and nothing here carries an author, so the owner is the author.
     let name = decks::check_name(&deck_name(
         data.get("name").and_then(Value::as_str).unwrap_or_default(),
     ))?;
-    let format = if matched
+    let format = if placed_lines
         .iter()
         .any(|(_, board, _)| *board == Board::Commander)
     {
-        Some("commander")
+        Some("commander".to_owned())
     } else {
         None
     };
-    let mut tx = crate::db::begin(&state.db).await?;
-    let at = now();
-    let id = sqlx::query_scalar!(
-        r#"INSERT INTO decks (name, format, user_id, author, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id AS "id!""#,
-        name,
-        format,
-        session.user_id,
-        None::<&str>,
-        at,
-        at
-    )
-    .fetch_one(&mut *tx)
-    .await?;
-    decks::add_lines(&mut tx, id, matched, misses).await?;
-    tx.commit().await?;
-    // The cards are saved; failing to add tokens now must not fail the request, a retry would
-    // double their quantities. The deck's Tokens button is the way to fetch them again.
-    if let Err(e) = decks::add_tokens(&state, id, &makers).await {
-        tracing::warn!("deck {id}: tokens after precon import: {e}");
-    }
-    Ok(Json(decks::load(&state, session.user_id, id).await?))
+    // make_deck takes the cards whole; the placed ones borrow the found cards.
+    let cards: Vec<(Line, Board, Value)> = placed_lines
+        .into_iter()
+        .map(|(line, board, card)| (line, board, card.clone()))
+        .collect();
+    let deck = decks::make_deck(&state, session.user_id, name, format, None, cards, misses).await?;
+    Ok(Json(deck))
 }
 
 #[cfg(test)]

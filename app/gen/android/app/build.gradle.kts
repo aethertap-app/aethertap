@@ -21,8 +21,6 @@ android {
     }
     namespace = "app.aethertap"
     defaultConfig {
-        // The server is the owner's own, often plain http on the home network.
-        manifestPlaceholders["usesCleartextTraffic"] = "true"
         applicationId = "app.aethertap"
         minSdk = 29
         targetSdk = 36
@@ -31,7 +29,6 @@ android {
     }
     buildTypes {
         getByName("debug") {
-            manifestPlaceholders["usesCleartextTraffic"] = "true"
             isDebuggable = true
             isJniDebuggable = true
             isMinifyEnabled = false

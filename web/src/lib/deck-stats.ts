@@ -1,4 +1,4 @@
-import type { Board, DeckCard } from '@/lib/decks'
+import type { Board, CardView, DeckCard } from '@/lib/decks'
 
 /** The boards that make up the deck that is played; the maybeboard and tokens are beside it. */
 const PLAYED: readonly Board[] = ['commander', 'main']
@@ -38,6 +38,11 @@ export function typeOf(c: DeckCard): CardType {
   return TYPES.find((t) => front.includes(t)) ?? 'Other'
 }
 
+/** Whether a card is a land whatever its first type: the type line holds Land for artifact lands,
+ * Dryad Arbor and the rest, and the first type that fits is not always Land. The deck's statistics
+ * and the search's share this rule. */
+export const isLand = (c: CardView) => frontType(c.type_line).includes('Land')
+
 /** One section of the Types grouping: the cards of a whole board, or the main deck's of one type. */
 export interface TypeSection {
   title: string
@@ -64,8 +69,6 @@ export function typeSections(cards: DeckCard[]): TypeSection[] {
     { title: 'Maybeboard', board: 'maybe', cards: cards.filter((c) => c.board === 'maybe') },
   ]
 }
-
-const isLand = (c: DeckCard) => frontType(c.card.type_line).includes('Land')
 
 /** Coloured symbols in a mana cost: `{2/W}` and `{W/P}` count a white, `{W/U}` one of each. */
 export function pips(cost: string): Record<Color, number> {
@@ -132,7 +135,7 @@ export function deckStats(cards: DeckCard[]): Stats {
     for (const color of c.card.produced_mana ?? []) if (color in sources) sources[color as Color] += c.quantity
     const cost = pips(c.card.mana_cost)
     for (const k of Object.keys(symbols) as Color[]) symbols[k] += cost[k] * c.quantity
-    if (isLand(c)) {
+    if (isLand(c.card)) {
       lands += c.quantity
       continue
     }

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { hold } from '@/lib/offline'
 import { card, deckCard, sheet } from '@/lib/test-fixtures'
+import { leadArt } from '@/lib/decks'
 import type { Deck, DeckSummary } from '@/lib/decks'
 import type { Print } from '@/lib/prints'
 import type { QueuePrint } from '@/lib/print-queue'
@@ -64,9 +65,6 @@ function kept(answers: Record<string, unknown>) {
   }
   return { read, reads }
 }
-
-const printingsAddress = (oracleId: string) =>
-  `/api/cards/search?${new URLSearchParams({ q: `oracleid:${oracleId} include:extras lang:en`, prints: 'true' })}`
 
 describe('hold', () => {
   it('makes a new deck on the device, first in the list, with the kept owner as its author', async () => {
@@ -200,32 +198,77 @@ describe('hold', () => {
     expect(out?.answer).toMatchObject({ cards: [{ id: naz.id, board: 'side' }] })
   })
 
-  it('replaces a card with the printing the kept printings hold, naming its set and number', async () => {
-    const oracle = 'or-naz'
-    const naz = deckCard({ name: 'Nazgul', oracle_id: oracle }, 4)
-    const picked = card({ id: '0096-ltr', name: 'Nazg\u00fbl', oracle_id: oracle, set: 'ltr', collector_number: '100' })
-    const answers = {
-      '/api/decks/7': deck({ cards: [naz] }),
-      [printingsAddress(oracle)]: { cards: [picked], total: 1 },
-    }
+  it('joins a card moved onto the same card on the same board, as the server does', async () => {
+    // The same card in another printing: the same oracle is the same card.
+    const one = card({ name: 'Nazgul', oracle_id: 'or-naz' })
+    const other = card({ name: 'Nazgul', oracle_id: 'or-naz', set: '2ed', collector_number: '3' })
+    const rows = [
+      { id: 1, board: 'main' as const, quantity: 4, category: null, position: 1, card: one },
+      { id: 2, board: 'side' as const, quantity: 2, category: null, position: 2, card: other },
+    ]
+    const answers = { '/api/decks/7': deck({ cards: rows }) }
+    const { read } = kept(answers)
+
+    const out = await hold({ method: 'PATCH', path: '/api/decks/7/cards/2', body: { board: 'main' } }, read, AT)
+
+    // The moved row joins the one already on that board and goes, with its copies counted.
+    const moved = out?.answer as Deck
+    expect(moved.cards).toHaveLength(1)
+    expect(moved.cards[0]).toMatchObject({ id: 1, quantity: 6 })
+  })
+
+  it('joins a token moved onto the same token on the same board, by its own id', async () => {
+    const goblin = card({ name: 'Goblin', type_line: 'Token \u2014 Goblin' })
+    const rows = [
+      { id: 1, board: 'tokens' as const, quantity: 1, category: null, position: 1, card: goblin },
+      { id: 2, board: 'main' as const, quantity: 2, category: null, position: 2, card: goblin },
+    ]
+    const answers = { '/api/decks/7': deck({ cards: rows }) }
+    const { read } = kept(answers)
+
+    const out = await hold({ method: 'PATCH', path: '/api/decks/7/cards/2', body: { board: 'tokens' } }, read, AT)
+
+    const moved = out?.answer as Deck
+    expect(moved.cards).toHaveLength(1)
+    expect(moved.cards[0]).toMatchObject({ id: 1, quantity: 3 })
+  })
+
+  it("keeps two tokens with one name apart, for a token's printing counts", async () => {
+    const goblin = deckCard({ name: 'Goblin', type_line: 'Token \u2014 Goblin' }, 1, 'tokens')
+    const twin = deckCard({ name: 'Goblin', type_line: 'Token \u2014 Goblin' }, 2, 'main')
+    const answers = { '/api/decks/7': deck({ cards: [goblin, twin] }) }
     const { read } = kept(answers)
 
     const out = await hold(
-      { method: 'PATCH', path: `/api/decks/7/cards/${naz.id}`, body: { printing: picked.id } },
+      { method: 'PATCH', path: `/api/decks/7/cards/${twin.id}`, body: { board: 'tokens' } },
       read,
       AT,
     )
 
-    expect(out?.detail).toBe('Nazgul, LTR 100')
-    expect(out?.answer).toMatchObject({ cards: [{ id: naz.id, card: picked }] })
+    const moved = out?.answer as Deck | undefined
+    expect(moved?.cards).toHaveLength(2)
   })
 
-  it('cannot take the printing change when the kept printings do not hold it', async () => {
+  it("keeps the list entry's picture, falling back to the lead card's art", async () => {
+    const naz = deckCard({ name: 'Nazgul', image: 'https://img.scryfall.io/nazgul.png' })
+    const answers = {
+      '/api/decks/7': deck({ cards: [naz] }),
+      '/api/decks': [summary(7)],
+    }
+    const { read } = kept(answers)
+
+    const out = await hold({ method: 'PATCH', path: `/api/decks/7/cards/${naz.id}`, body: { quantity: 9 } }, read, AT)
+
+    const entries = out?.edits['/api/decks'] as DeckSummary[]
+    expect(entries[0]?.cover).toBe(leadArt([naz]))
+  })
+
+  it('no longer knows a change of printing', async () => {
     const naz = deckCard({ name: 'Nazgul', oracle_id: 'or-naz' }, 4)
     const { read } = kept({ '/api/decks/7': deck({ cards: [naz] }) })
 
     const out = await hold(
-      { method: 'PATCH', path: `/api/decks/7/cards/${naz.id}`, body: { printing: 'nope' } },
+      { method: 'PATCH', path: `/api/decks/7/cards/${naz.id}`, body: { printing: '0096-ltr' } },
       read,
       AT,
     )
@@ -285,7 +328,13 @@ describe('hold', () => {
     expect(layout?.detail).toBe('Layout changed')
     expect(layout?.answer).toMatchObject({ sheet: sheet({ dpi: 600 }) })
 
-    const slots = await hold({ method: 'PATCH', path: '/api/prints/3', body: { slots: [null, null] } }, read, AT)
+    // The change carries the moment the page read the print at, as the page's saves do; it is kept
+    // and sent as it is.
+    const slots = await hold(
+      { method: 'PATCH', path: '/api/prints/3', body: { slots: [null, null], updated_at: 5 } },
+      read,
+      AT,
+    )
     expect(slots?.detail).toBe('Cards changed')
     expect(slots?.answer).toMatchObject({ slots: [null, null] })
 
@@ -330,8 +379,8 @@ describe('hold', () => {
     expect(unkept?.edits).toEqual({})
   })
 
-  it('takes a finished game, saying how many players, with nothing kept for it', async () => {
-    const { read, reads } = kept({})
+  it('takes a finished game, saying how many players, and out of the live games', async () => {
+    const { read } = kept({ '/api/games/live': [{ device_id: 'g1' }, { device_id: 'g2' }] })
 
     const out = await hold(
       {
@@ -347,8 +396,13 @@ describe('hold', () => {
       AT,
     )
 
-    expect(out).toEqual({ kind: 'game', about: 'Finished game', detail: '4 players', edits: {}, answer: null })
-    expect(reads).toEqual([])
+    expect(out).toEqual({
+      kind: 'game',
+      about: 'Finished game',
+      detail: '4 players',
+      edits: { '/api/games/live/g1': null, '/api/games/live': [{ device_id: 'g2' }] },
+      answer: null,
+    })
   })
 
   it('takes a change on a deck made on the device, whose id is minus the moment', async () => {

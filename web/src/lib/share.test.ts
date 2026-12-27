@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { copyText, importCode, inspectCode } from '@/lib/share'
+
+import { copyPicture, copyText, importCode, inspectCode } from '@/lib/share'
 
 /** One fetch answer, as api() reads it. */
 function answer(body: unknown) {
@@ -26,6 +27,32 @@ describe('copyText', () => {
       },
     })
     expect(await copyText('AETH1:x')).toBe(false)
+  })
+})
+describe('copyPicture', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  it('says false where there is no clipboard, as on plain HTTP', async () => {
+    vi.stubGlobal('navigator', {})
+    expect(await copyPicture(async () => new Blob(['x']))).toBe(false)
+  })
+  it('writes the picture when there is a clipboard', async () => {
+    const write = vi.fn(async () => {})
+    vi.stubGlobal('navigator', { clipboard: { write } })
+    vi.stubGlobal('ClipboardItem', class {})
+    const blob = new Blob(['x'], { type: 'image/png' })
+    expect(await copyPicture(async () => blob)).toBe(true)
+    expect(write).toHaveBeenCalled()
+  })
+  it('lets a clipboard that refuses throw, as the window tells it', async () => {
+    vi.stubGlobal('navigator', {
+      clipboard: {
+        write: vi.fn(async () => {
+          throw new Error('no')
+        }),
+      },
+    })
+    vi.stubGlobal('ClipboardItem', class {})
+    await expect(copyPicture(async () => new Blob(['x']))).rejects.toThrow('no')
   })
 })
 describe('the share code calls', () => {

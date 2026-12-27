@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
-import { api, queryClient } from '@/lib/api'
-import { DECKS, deckKey, type Deck } from '@/lib/decks'
+import { api } from '@/lib/api'
+import { settled, type Deck } from '@/lib/decks'
 
 /** What sharing one deck answers. */
 export interface ShareInfo {
@@ -31,8 +31,7 @@ export function inspectCode(code: string): Promise<Inspected> {
 /** Imports a pasted code as a new deck of the signed in user, and opens it. */
 export async function importCode(code: string): Promise<Deck> {
   const deck = await api<Deck>('/api/share/import', { method: 'POST', body: { code } })
-  queryClient.setQueryData(deckKey(deck.id), deck)
-  void queryClient.invalidateQueries({ queryKey: DECKS })
+  settled(deck)
   return deck
 }
 /** Copies text to the clipboard. False where there is no clipboard (plain HTTP leaves it out),
@@ -45,4 +44,11 @@ export async function copyText(text: string): Promise<boolean> {
   } catch {
     return false
   }
+}
+/** Copies the picture as a PNG. False where there is no clipboard at all, as on plain HTTP, so the
+ * caller can say what to do instead; a clipboard that refuses throws. */
+export async function copyPicture(make: () => Promise<Blob>): Promise<boolean> {
+  if (!navigator.clipboard) return false
+  await navigator.clipboard.write([new ClipboardItem({ 'image/png': make() })])
+  return true
 }

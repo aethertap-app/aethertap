@@ -71,16 +71,15 @@ function OwnTags({ tags, remove }: { tags: string[]; remove: (tag: string) => vo
   ))
 }
 
-/** The field a new tag is typed in; Enter adds it. */
-function TagField({ add, full, className }: { add: (tag: string) => void; full: boolean; className?: string }) {
+/** The field a new tag is typed in; Enter adds it. The words stay when `add` answers false. */
+function TagField({ add, full, className }: { add: (tag: string) => void | false; full: boolean; className?: string }) {
   const [typed, setTyped] = useState('')
   return (
     <form
       className={className}
       onSubmit={(e) => {
         e.preventDefault()
-        add(typed)
-        setTyped('')
+        if (add(typed) !== false) setTyped('')
       }}
     >
       <Input
@@ -137,61 +136,28 @@ export function DeckTags({ deck }: { deck: Deck }) {
   )
 }
 
-/** Tags in the Controls panel: the same tags, in a window. */
+/** Tags in the Controls panel: the Decks page's window, over this one deck. */
 export function TagsButton({ deck }: { deck: Deck }) {
   const [open, setOpen] = useState(false)
-  const { unused, full, add, remove } = useTags(deck)
   return (
     <>
       <Button className="w-full" variant="outline" onClick={() => setOpen(true)}>
         <Tag />
         Tags
       </Button>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent icon={Tag} title="Tags" className="max-w-md">
-          <TagField add={add} full={full} />
-          {deck.tags.length > 0 ? (
-            <div className="flex flex-wrap gap-1.5">
-              <OwnTags tags={deck.tags} remove={remove} />
-            </div>
-          ) : (
-            <p className="text-sm text-ink-faint">No tags yet</p>
-          )}
-          {unused.length > 0 && !full ? (
-            <section className="space-y-2">
-              <h3 className="text-xs text-ink-faint">Used on your other decks</h3>
-              <div className="flex flex-wrap gap-1.5">
-                {unused.map((tag) => (
-                  <button
-                    key={tag}
-                    type="button"
-                    aria-label={`Add the tag ${tag}`}
-                    onClick={() => add(tag)}
-                    className={cn(
-                      CHIP,
-                      'text-ink-dim hover:border-accent hover:text-ink focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:h-11',
-                    )}
-                  >
-                    {tag}
-                  </button>
-                ))}
-              </div>
-            </section>
-          ) : null}
-        </DialogContent>
-      </Dialog>
+      <DecksTagsDialog decks={[deck]} open={open} onOpenChange={setOpen} />
     </>
   )
 }
 
-/** The tags of the decks ticked on the Decks page. A tag goes on or off each of them and leaves their other tags as
- * they are; one that only some wear says on how many. */
+/** The tags of one deck, or of the decks ticked on the Decks page. A tag goes on or off each of
+ * them and leaves their other tags as they are; one that only some wear says on how many. */
 export function DecksTagsDialog({
   decks,
   open,
   onOpenChange,
 }: {
-  decks: DeckSummary[]
+  decks: { id: number; name: string; tags: string[] }[]
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
@@ -210,8 +176,10 @@ export function DecksTagsDialog({
     },
   })
   const add = (typed: string) => {
+    // A tag is still on its way: the typed one stays in the field for the next Enter.
+    if (change.isPending) return false
     const tag = typed.trim()
-    if (tag && !change.isPending) change.mutate({ tag, on: true })
+    if (tag) change.mutate({ tag, on: true })
   }
   const worn = deckTags(decks)
   const full = decks.every((d) => d.tags.length >= TAGS_MAX)

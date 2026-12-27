@@ -161,12 +161,8 @@ pub async fn send(
     .fetch_optional(&state.db)
     .await?
     .ok_or(AppError::NotFound)?;
-    let mut slots: Vec<Option<Slot>> = parse(&row.slots)?;
+    let slots: Vec<Option<Slot>> = parse(&row.slots)?;
     export::printable(&state, &slots).await?;
-    // The deck the slots came from is the sender's.
-    for slot in slots.iter_mut().flatten() {
-        slot.origin = None;
-    }
     let (slots, at) = (json(&slots)?, now());
     let mut tx = crate::db::begin(&state.db).await?;
     sqlx::query!(

@@ -75,6 +75,7 @@ Where cards, art, combos and decks come from.
 | [image](https://github.com/image-rs/image) | The image-rs developers | MIT or Apache-2.0 |
 | [fast_image_resize](https://github.com/cykooz/fast_image_resize) | Kirill Kuzminykh | MIT or Apache-2.0 |
 | [feed-rs](https://github.com/feed-rs/feed-rs) | Mark Pritchard | MIT |
+| [jiff](https://github.com/BurntSushi/jiff) | Andrew Gallant | Unlicense OR MIT |
 | [htmd](https://github.com/letmutex/htmd) | letmutex | Apache-2.0 |
 | [num-traits](https://github.com/rust-num/num-traits) | The Rust Project developers | MIT or Apache-2.0 |
 | [thiserror](https://github.com/dtolnay/thiserror) | David Tolnay | MIT or Apache-2.0 |

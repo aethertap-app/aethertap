@@ -13,6 +13,7 @@ use crate::auth::Session;
 use crate::decklist::Board;
 use crate::error::{AppError, AppResult, checked_name};
 use crate::export;
+use crate::images;
 use crate::presets::{self, Sheet};
 use crate::received;
 use crate::scryfall::{self, CardView};
@@ -53,9 +54,6 @@ pub struct Slot {
     /// The last search found nothing for this card, which still prints its Scryfall picture.
     #[serde(default)]
     pub not_found: bool,
-    /// The deck card the slot was made from, so its art can be saved back to the deck.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin: Option<i64>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -308,7 +306,7 @@ pub async fn list(
     for (r, sheet, slots) in prints {
         // The first card's art: its MPC Autofill scan when it has one, the page cutting the art out.
         let cover = match slots.iter().flatten().next() {
-            Some(Slot { art: Some(a), .. }) => Some(format!("/img/mpc/{}?w=600", a.id)),
+            Some(Slot { art: Some(a), .. }) => Some(images::mpc_image(&a.id, Some(600))),
             Some(s) => cards.get(&s.card).and_then(scryfall::art),
             None => None,
         };
@@ -348,11 +346,6 @@ fn goes_in(id: i64, board: &str, boards: &[Board], cards: Option<&[i64]>) -> boo
         Some(ids) => ids.contains(&id),
         None => Board::from_key(board).is_some_and(|b| boards.contains(&b)),
     }
-}
-
-/// Whether a card has a second face with its own image.
-fn has_back(card: &Value) -> bool {
-    card.get("image_uris").is_none() && card.pointer("/card_faces/1/image_uris").is_some()
 }
 
 /// Makes a print of a deck, laid out with the default preset.
@@ -401,7 +394,7 @@ pub async fn create(
             continue;
         }
         // A double faced card always brings its back: both faces are printed and cut.
-        let back = has_back(&parse::<Value>(&r.data)?);
+        let back = scryfall::has_back(&parse::<Value>(&r.data)?);
         // Checked before the copies are made: a deck may hold any number of a card.
         let copies = usize::try_from(r.quantity).unwrap_or(0);
         let added = copies.saturating_mul(if back { 2 } else { 1 });
@@ -420,7 +413,6 @@ pub async fn create(
                     art: None,
                     by_hand: false,
                     not_found: false,
-                    origin: Some(r.id),
                 }));
             }
         }
@@ -471,6 +463,10 @@ pub struct PrintChange {
     slots: Option<Vec<Option<Slot>>>,
     /// The preset the print now uses; it becomes the one used last.
     preset_id: Option<i64>,
+    /// The print's `updated_at` as the page loaded it: when the stored print is newer and holds
+    /// something else, the change is refused, so another device's work is not written over. The
+    /// name and the queue do not carry it, and without it a change saves as it always did.
+    updated_at: Option<i64>,
 }
 
 pub(crate) fn safe_id(id: &str) -> bool {
@@ -511,7 +507,7 @@ async fn ensure_cards(state: &AppState, slots: &[Option<Slot>]) -> AppResult<()>
     if unknown.is_empty() {
         return Ok(());
     }
-    let found = scryfall::by_ids(&state.outside, &unknown).await?;
+    let found = scryfall::by_ids(&state.outside, &unknown, false).await?;
     for card in &found {
         scryfall::keep(&state.db, card).await?;
     }
@@ -523,7 +519,35 @@ async fn ensure_cards(state: &AppState, slots: &[Option<Slot>]) -> AppResult<()>
     Ok(())
 }
 
-/// Changes a print's name, layout or slots; what is not sent stays.
+/// The stored print as the conflict check reads it.
+struct Held {
+    name: String,
+    sheet: String,
+    slots: String,
+    preset_id: Option<i64>,
+}
+
+/// Whether the stored print already holds exactly what the change carries: every field it sends,
+/// as the store holds it. A change sent again when the answer to it was lost finds this true, and
+/// is no conflict.
+fn holds(stored: &Held, change: &PrintChange, name: Option<&str>) -> AppResult<bool> {
+    Ok(name.is_none_or(|n| n == stored.name)
+        && match &change.sheet {
+            Some(sent) => *sent == parse::<Sheet>(&stored.sheet)?,
+            None => true,
+        }
+        && match &change.slots {
+            Some(sent) => *sent == parse::<Vec<Option<Slot>>>(&stored.slots)?,
+            None => true,
+        }
+        && change.preset_id.is_none_or(|p| stored.preset_id == Some(p)))
+}
+
+/// Changes a print's name, layout or slots; what is not sent stays. A change of the cards, the art
+/// or the layout carries the `updated_at` the page loaded the print with: when the stored print is
+/// newer and holds something else, the change is refused and nothing is written, so another
+/// device's work is not written over; one the stored print already holds is no conflict. The name
+/// and the queue do not carry the moment.
 #[utoipa::path(patch, path = "/api/prints/{id}", params(("id" = i64, Path)), request_body = PrintChange, responses((status = OK, body = Print)))]
 pub async fn update(
     State(state): State<AppState>,
@@ -533,23 +557,52 @@ pub async fn update(
 ) -> AppResult<Json<Print>> {
     let name = change
         .name
-        .map(|n| checked_name(&n, NAME_MAX))
+        .as_deref()
+        .map(|n| checked_name(n, NAME_MAX))
         .transpose()?;
     if let Some(sheet) = &change.sheet {
         sheet.check()?;
     }
     received::own(&state, session.user_id, id).await?;
-    if let Some(preset) = change.preset_id {
-        presets::touch(&state.db, session.user_id, preset).await?;
-    }
     if let Some(slots) = &change.slots {
         check_slots(slots)?;
         ensure_cards(&state, slots).await?;
     }
     let sheet = change.sheet.as_ref().map(json).transpose()?;
     let slots = change.slots.as_ref().map(json).transpose()?;
-    let at = now();
-    let done = sqlx::query!(
+    // The check and the write are one transaction that takes the write lock at once, so two saves
+    // at the same moment cannot both pass.
+    let mut tx = crate::db::begin(&state.db).await?;
+    let row = sqlx::query!(
+        "SELECT updated_at, name, sheet, slots, preset_id FROM prints WHERE id = ? AND user_id = ?",
+        id,
+        session.user_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        return Err(AppError::NotFound);
+    };
+    // The cards, the art and the layout carry the moment; the name does not.
+    let guarded = change.sheet.is_some() || change.slots.is_some() || change.preset_id.is_some();
+    let moved_on = change
+        .updated_at
+        .is_some_and(|given| row.updated_at > given);
+    if guarded && moved_on {
+        let held = Held {
+            name: row.name,
+            sheet: row.sheet,
+            slots: row.slots,
+            preset_id: row.preset_id,
+        };
+        if !holds(&held, &change, name.as_deref())? {
+            return Err(AppError::PrintChanged);
+        }
+    }
+    // Always past the moment before it: two saves within one second would share one, and a page that
+    // knows only the first would overwrite the second unseen.
+    let at = now().max(row.updated_at + 1);
+    sqlx::query!(
         "UPDATE prints SET name = COALESCE(?, name), sheet = COALESCE(?, sheet),
              slots = COALESCE(?, slots), preset_id = COALESCE(?, preset_id), updated_at = ?
              WHERE id = ? AND user_id = ?",
@@ -561,11 +614,26 @@ pub async fn update(
         id,
         session.user_id
     )
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
-    if done.rows_affected() == 0 {
-        return Err(AppError::NotFound);
+    if let Some(preset) = change.preset_id {
+        // The mark of the preset goes in with the change, in the same transaction: a preset that
+        // is not the user's leaves the change unwritten, as it always did.
+        let marked = sqlx::query!(
+            r#"UPDATE users SET last_preset_id = ?
+               WHERE id = ? AND EXISTS (SELECT 1 FROM presets WHERE id = ? AND (locked = 1 OR user_id = ?))"#,
+            preset,
+            session.user_id,
+            preset,
+            session.user_id
+        )
+        .execute(&mut *tx)
+        .await?;
+        if marked.rows_affected() == 0 {
+            return Err(AppError::NotFound);
+        }
     }
+    tx.commit().await?;
     Ok(Json(load(&state, session.user_id, id).await?))
 }
 
@@ -789,7 +857,6 @@ pub async fn queue_remove(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn slots_are_checked() {
@@ -799,7 +866,6 @@ mod tests {
             art: None,
             by_hand: false,
             not_found: false,
-            origin: None,
         };
         assert!(check_slots(&[Some(ok.clone()), None]).is_ok());
         let bad_face = Slot {
@@ -819,27 +885,18 @@ mod tests {
         // A slot saved before the fields existed still loads, without them.
         let plain: Slot = serde_json::from_str(r#"{"card":"x","face":0,"art":null}"#).unwrap();
         assert!(!plain.by_hand && !plain.not_found);
-        // An app offline during the update still sends the old field; it is accepted and dropped.
-        let old: Slot =
-            serde_json::from_str(r#"{"card":"x","face":0,"art":null,"from_scryfall":true}"#)
-                .unwrap();
+        // An app offline during the update still sends the old fields; they are accepted and
+        // dropped, the origin with them.
+        let old: Slot = serde_json::from_str(
+            r#"{"card":"x","face":0,"art":null,"from_scryfall":true,"origin":7}"#,
+        )
+        .unwrap();
         assert!(!old.by_hand && !old.not_found);
-        // The new flags are written back; an unset origin stays out.
+        // The new flags are written back; a field the slot no longer holds stays out.
         assert_eq!(
-            serde_json::to_string(&plain).unwrap(),
+            serde_json::to_string(&old).unwrap(),
             r#"{"card":"x","face":0,"art":null,"by_hand":false,"not_found":false}"#
         );
-    }
-
-    #[test]
-    fn backs_only_for_two_imaged_faces() {
-        assert!(has_back(
-            &json!({"card_faces": [{"image_uris": {}}, {"image_uris": {}}]})
-        ));
-        // A split card has faces but one image.
-        assert!(!has_back(
-            &json!({"image_uris": {}, "card_faces": [{}, {}]})
-        ));
     }
 
     #[test]
@@ -880,7 +937,6 @@ mod tests {
             art,
             by_hand: false,
             not_found: false,
-            origin: None,
         }
     }
 

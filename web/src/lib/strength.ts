@@ -26,25 +26,39 @@ export function verdictFor(
   return { strength, ok: strength !== null && strength.problems.length === 0 }
 }
 
+/** One probe of the typing pause: after the pause it asks the server about `password` and sets
+ * the answer. The cleanup it returns ends the probe: once the text has changed, a late answer for
+ * the old text is dropped, so it cannot replace the verdict of the text typed now. */
+export function probe(
+  password: string,
+  username: string | undefined,
+  set: (checked: { text: string; strength: Strength }) => void,
+): () => void {
+  let stale = false
+  const timer = setTimeout(() => {
+    void checkPasswordStrength(password, username)
+      .then((strength) => {
+        if (!stale) set({ text: password, strength })
+      })
+      // An unanswered request says nothing, so it says nothing is right either: the button
+      // stays disabled until the server itself finds nothing wrong.
+      .catch((error: unknown) => {
+        if (!stale) set({ text: password, strength: { score: 0, problems: [errorText(error)] } })
+      })
+  }, WAIT_MS)
+  return () => {
+    clearTimeout(timer)
+    stale = true
+  }
+}
+
 /** The strength of a typed password: one debounced request per pause in the typing, and `ok`
  * only once the server has found nothing wrong with the text typed so far. */
 export function usePasswordStrength(password: string, username?: string) {
   const [checked, setChecked] = useState<{ text: string; strength: Strength } | null>(null)
   useEffect(() => {
     if (!password) return
-    const timer = setTimeout(() => {
-      void checkPasswordStrength(password, username)
-        .then((strength) => setChecked({ text: password, strength }))
-        // An unanswered request says nothing, so it says nothing is right either: the button
-        // stays disabled until the server itself finds nothing wrong.
-        .catch((error: unknown) =>
-          setChecked({
-            text: password,
-            strength: { score: 0, problems: [errorText(error)] },
-          }),
-        )
-    }, WAIT_MS)
-    return () => clearTimeout(timer)
+    return probe(password, username, setChecked)
   }, [password, username])
   return verdictFor(checked, password)
 }

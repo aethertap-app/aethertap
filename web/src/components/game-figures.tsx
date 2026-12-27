@@ -29,10 +29,9 @@ import {
   type Streak,
 } from '@/lib/game-stats'
 import { nameColour } from '@/lib/players'
-import { cn } from '@/lib/utils'
+import { cn, plural } from '@/lib/utils'
 
 const label = 'text-2xs tracking-wide text-ink-faint uppercase'
-const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
 
 /** Minutes as a length: "45 min", and from an hour up "1 h 08 min". */
 function minutesText(minutes: number) {

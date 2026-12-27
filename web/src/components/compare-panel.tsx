@@ -119,7 +119,6 @@ export function CompareResult({ comparison, deck }: { comparison: Comparison; de
   const diff = useMemo(() => compareDecks(deck.cards, comparison.cards), [deck.cards, comparison.cards])
   const youStats = useMemo(() => deckStats(deck.cards.filter(counted)), [deck.cards])
   const theyStats = useMemo(() => deckStats(pastedAsDeckCards(comparison.cards.filter(counted))), [comparison.cards])
-  const deckIds = useMemo(() => new Set(deck.cards.map((c) => c.card.id)), [deck.cards])
   return (
     <div className="space-y-5">
       {diff.identical ? <p className="text-sm text-good">The two lists are the same.</p> : null}
@@ -143,8 +142,9 @@ export function CompareResult({ comparison, deck }: { comparison: Comparison; de
           })}
       <LineList title="Lines not read" lines={comparison.unreadable} />
       <LineList title="Not matched" lines={comparison.misses} />
-      {/* Pasted cards the deck does not hold open their own dialog. */}
-      <CardDialog cards={comparison.cards.filter((c) => !deckIds.has(c.card.id)).map((c) => c.card)} />
+      {/* Every card the window shows opens here, the pasted ones and the deck's: the Decks page
+          has no card window of its own. */}
+      <CardDialog cards={[...deck.cards.map((c) => c.card), ...comparison.cards.map((c) => c.card)]} />
     </div>
   )
 }

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.ident AS \"identity!: String\"\n           FROM deck_cards dc JOIN cards c ON c.scryfall_id = dc.scryfall_id\n           WHERE dc.deck_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "identity!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "ident"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4428af1d2cc2e8da6649f250a9aa26f97fd02daa687f1ecb00769d48d28c3458"
+}

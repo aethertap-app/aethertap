@@ -36,6 +36,10 @@ internal data class WaitingPrint(val id: Long, val name: String, val from: Strin
 /** What one kind's notice says: its title and the line under it, the line null when there is none. */
 internal data class NoticeWords(val title: String, val text: String?)
 
+/** What one kind's check found: the words for a notice when something new waits, and whether the
+ * server lists nothing waiting at all, so a notice already shown can be cancelled. */
+internal data class Check(val words: NoticeWords?, val empty: Boolean)
+
 /** The words one kind's notice takes when at least one of it is new, and null when none is: the
  * number counts everything waiting of the kind, and [print] is the one new thing, for its name and
  * sender. */

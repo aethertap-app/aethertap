@@ -2,6 +2,7 @@
 //! sighting, the seen moment belongs to each account alone, and a search that finds nothing is an
 //! empty list. No test reaches Scryfall: the search answer stands in the outside cache under the
 //! key the handler asks with, as a fresh answer of its own would.
+mod common;
 use std::net::SocketAddr;
 
 use aethertap::identity::CSRF_HEADER;
@@ -20,19 +21,19 @@ use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-const PASSWORD: &str = "correct horse battery";
-
 struct Instance {
     _dir: TempDir,
     state: AppState,
+    password: String,
 }
 impl Instance {
-    /// A fresh install whose admin account has `PASSWORD`.
+    /// A fresh install whose admin account has a random password.
     async fn new() -> Self {
         let dir = TempDir::new().unwrap();
         let state = aethertap::start(dir.path()).await.unwrap();
+        let password = common::password();
         let hash: PasswordHash = Argon2::default()
-            .hash_password(PASSWORD.as_bytes())
+            .hash_password(password.as_bytes())
             .unwrap();
         sqlx::query("UPDATE users SET password_hash = ?, must_change = ? WHERE id = 1")
             .bind(hash.to_string())
@@ -40,7 +41,11 @@ impl Instance {
             .execute(&state.db)
             .await
             .unwrap();
-        Self { _dir: dir, state }
+        Self {
+            _dir: dir,
+            state,
+            password,
+        }
     }
     fn router(&self) -> Router {
         http::app(self.state.clone())
@@ -50,7 +55,7 @@ impl Instance {
         self.router().oneshot(req).await.unwrap()
     }
     async fn sign_in(&self) -> String {
-        let body = format!(r#"{{"username":"admin","password":"{PASSWORD}"}}"#);
+        let body = format!(r#"{{"username":"admin","password":"{}"}}"#, self.password);
         let res = self
             .send(write(Method::POST, "/api/auth/sign-in", &body))
             .await;
@@ -61,7 +66,7 @@ impl Instance {
     /// seen moment belongs to its account alone, so a test signs a second one in to keep it apart.
     async fn sign_in_second(&self) -> String {
         let hash: PasswordHash = Argon2::default()
-            .hash_password(PASSWORD.as_bytes())
+            .hash_password(self.password.as_bytes())
             .unwrap();
         sqlx::query(
             "INSERT INTO users (username, password_hash, must_change, created_at)
@@ -71,7 +76,7 @@ impl Instance {
         .execute(&self.state.db)
         .await
         .unwrap();
-        let body = format!(r#"{{"username":"second","password":"{PASSWORD}"}}"#);
+        let body = format!(r#"{{"username":"second","password":"{}"}}"#, self.password);
         let res = self
             .send(write(Method::POST, "/api/auth/sign-in", &body))
             .await;

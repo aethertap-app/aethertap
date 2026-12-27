@@ -48,6 +48,29 @@ describe('sign in', () => {
     expect(sent).toEqual([{ path: '/api/auth/sign-in', body: '{"username":"Dana","password":"correct horse"}' }])
   })
 
+  it('sends the username without the space a phone keyboard adds after it', async () => {
+    const sent: { path: string; body: string }[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: unknown, init?: { body?: unknown }) => {
+        sent.push({ path: String(path), body: String(init?.body) })
+        return { ok: true, status: 200, json: async () => signedIn }
+      }),
+    )
+
+    // With and without the code step: the name goes trimmed either way.
+    await signIn('Dana ', 'correct horse')
+    await signIn(' Dana\t', 'correct horse', '123456')
+
+    expect(sent).toEqual([
+      { path: '/api/auth/sign-in', body: '{"username":"Dana","password":"correct horse"}' },
+      {
+        path: '/api/auth/sign-in',
+        body: '{"username":"Dana","password":"correct horse","code":"123456"}',
+      },
+    ])
+  })
+
   it('the form asks a username above the password and needs both before the button works', () => {
     const html = render()
     expect(html).toContain('Username')

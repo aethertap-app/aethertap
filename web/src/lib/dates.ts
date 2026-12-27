@@ -6,11 +6,6 @@ export function isoDate(unix: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
-/** A Unix-seconds timestamp as a day in words, for one that is near: 31 December. */
-export function dayText(unix: number): string {
-  return new Date(unix * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })
-}
-
 /** A Unix-seconds timestamp as a local ISO date and time: YYYY-MM-DD HH:MM, 24 hour. */
 export function isoDateTime(unix: number): string {
   const d = new Date(unix * 1000)

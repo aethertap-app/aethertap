@@ -115,16 +115,6 @@ export function HubMark({ tapped, className }: { tapped: boolean; className?: st
   )
 }
 
-/** The Tap loader, for waits of 24 px and more: the card taps right and back while the stars glow
- * orange in turn. */
-export function Loader({ className }: { className?: string }) {
-  return (
-    <span role="status" aria-label="Loading" className={cn('inline-block', className)}>
-      <MotionMark motion="loader" className="size-full" />
-    </span>
-  )
-}
-
 /** A wait for a page or a panel: the Tap loader, large, in the middle of what is
  * loading, over the words for what it waits for. The words slide in as the name does in Reveal, then
  * the stars' orange light passes through them letter by letter, once in each tap of the card. */
@@ -186,35 +176,6 @@ export function TapIcon({ className }: { className?: string }) {
     <svg viewBox="0 0 24 24" aria-hidden className={cn('tap-icon', className)}>
       <rect x="3" y="6.5" width="18" height="11" rx="2.4" />
     </svg>
-  )
-}
-
-/** How long Reveal plays before the app shows: the name is in at 2.15 s, the screen fades out
- * from 2.4 s for 0.4 s (motion.css). */
-const REVEAL_MS = 2800
-
-/** Reveal, the first sign-in of a session: the card taps right, the ring blooms, the stars fly out
- * and glow in turn, the name slides in. A click or any key skips it. */
-export function Reveal({ onDone }: { onDone: () => void }) {
-  useEffect(() => {
-    const timer = setTimeout(onDone, REVEAL_MS)
-    window.addEventListener('keydown', onDone)
-    return () => {
-      clearTimeout(timer)
-      window.removeEventListener('keydown', onDone)
-    }
-  }, [onDone])
-  return (
-    <div
-      aria-hidden
-      onClick={onDone}
-      className="reveal-screen fixed inset-0 z-50 grid cursor-pointer place-items-center bg-ground"
-    >
-      <div className="flex items-center gap-4">
-        <MotionMark motion="reveal" className="size-20 md:size-28" />
-        <Wordmark className="reveal-word text-4xl md:text-6xl" />
-      </div>
-    </div>
   )
 }
 

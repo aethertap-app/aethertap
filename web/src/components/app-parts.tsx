@@ -83,6 +83,40 @@ export function WaitingBar() {
   )
 }
 
+/** The window that asks before Sign out, or a change of the server, forgets what the app kept while
+ * changes wait: the three Sign out buttons and the sign-in screen's change link use it. */
+export function LeaveAsk({
+  ask,
+  title = 'Sign out',
+  action = 'Sign out',
+}: {
+  ask: { open: boolean; setOpen: (open: boolean) => void; go: () => void }
+  title?: string
+  action?: string
+}) {
+  const { server, waiting } = useApp()
+  return (
+    <Dialog open={ask.open} onOpenChange={ask.setOpen}>
+      <DialogContent icon={Smartphone} title={title}>
+        <p className="text-base text-ink-dim">
+          The app forgets what it kept from {server}.
+          {waiting.length > 0
+            ? ` ${waiting.length} ${waiting.length === 1 ? 'change was' : 'changes were'} not sent yet and would be lost.`
+            : ''}
+        </p>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button variant="outline" onClick={() => ask.setOpen(false)}>
+            Cancel
+          </Button>
+          <Button variant="destructive" onClick={ask.go}>
+            {action}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 /** After a deck's format, while changes to it wait. */
 export function DeckWaits({ deck }: { deck: number }) {
   const { waiting } = useApp()

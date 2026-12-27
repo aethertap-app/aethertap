@@ -5,9 +5,10 @@
  * Leaving the page drops the screen. */
 import { Dices, Minus, Plus } from 'lucide-react'
 import { useState } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router'
-import { Notice, Page, PageHeader } from '@/components/layout'
+import { useLocation, useNavigate } from 'react-router'
+import { Page, PageHeader } from '@/components/layout'
 import { Choice } from '@/components/choice'
+import { MakeRoom } from '@/components/live-games'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { api, useMe } from '@/lib/api'
@@ -16,16 +17,20 @@ import {
   emptyAreas,
   facingRotate,
   layoutsFor,
+  loadStored,
+  markSent,
   newGame,
   pickDistinctColours,
   saveGame,
   startingLife,
   unclaimedSeats,
+  writerId,
   type GameFacing,
   type GameFormat,
   type Layout,
 } from '@/lib/game'
-import { TOO_MANY_GAMES, atGameLimit, useLiveGames } from '@/lib/live-games'
+import { useLeaveTable } from '@/lib/leave-table'
+import { atGameLimit, useLiveGames } from '@/lib/live-games'
 import { cn } from '@/lib/utils'
 
 /** The five facing buttons, a row above the picker: each tile reads from its own player's edge,
@@ -156,22 +161,35 @@ export function GameWalk() {
   const layouts = layoutsFor(count)
   // With no answer from the server the count is not known, and a game can still be started.
   const full = atGameLimit(useLiveGames().data ?? [])
+  // At the limit Make room stands over the page until New game is pressed in it; closing it leaves.
+  const [making, setMaking] = useState(false)
+  if (full && !making) setMaking(true)
+  const leave = useLeaveTable()
   const changeLife = (n: number) => setLife(Math.min(999, Math.max(1, Math.round(n))))
 
   /** What starting a layout does: deals the colours, builds the game with every seat unclaimed and
-   * the opening high roll already rolled, keeps it on the device, puts it on the server at once,
-   * and opens the table at the game's own address. Without an answer from the server the table
-   * still opens, and the table's sender keeps trying. Starting a new game no longer asks to
-   * replace a stored one: the old game stays on the server and in Playing now. */
+   * the opening high roll already rolled, keeps it on the device beside the other games, puts it on
+   * the server at once, and opens the table at the game's own address. Without an answer from the
+   * server the table still opens, and the table's sender keeps trying. Starting a new game no
+   * longer asks to replace a stored one: the old game stays on the server and in Playing now. */
   const start = (layoutKey: string) => {
-    const username = me.data?.username
-    if (!username || full) return
+    const userId = me.data?.id
+    if (userId === null || userId === undefined || full) return
     const game = {
       ...newGame(format, life, layoutKey, unclaimedSeats(count, pickDistinctColours(count))),
       facing,
     }
-    saveGame(username, game)
-    void api<void>(`/api/games/live/${game.id}`, { method: 'PUT', body: game }).catch(() => {})
+    saveGame(userId, game)
+    // On the server at once: the answer's moment becomes the copy's base, and the copy is sent
+    // while nothing has changed here since, so the table's sender does not send it again; with no
+    // answer, the sender takes it over. No copy stored, a full storage: the send settles nothing.
+    const changed = loadStored(userId, game.id)?.changed ?? 0
+    void api<{ updated_at: number }>(`/api/games/live/${game.id}`, {
+      method: 'PUT',
+      body: { ...game, writer: writerId() },
+    })
+      .then((answer) => markSent(userId, game.id, answer.updated_at, changed))
+      .catch(() => {})
     // The table takes New game's place in the history, carrying on the state New game was opened
     // with, so Back from the table lands on the page before New game and never on New game again.
     navigate(`/games/table/${game.id}`, { replace: true, state: location.state })
@@ -179,16 +197,7 @@ export function GameWalk() {
   return (
     <Page>
       <PageHeader title="New game" icon={Dices} parent={{ label: 'Games', to: '/games' }} />
-      {full ? (
-        <div className="mb-6">
-          <Notice tone="bad">
-            {TOO_MANY_GAMES}{' '}
-            <Link to="/games" className="underline underline-offset-2">
-              Show them
-            </Link>
-          </Notice>
-        </div>
-      ) : null}
+      {making ? <MakeRoom onNew={() => setMaking(false)} onClose={leave} /> : null}
       <div className="grid gap-6 lg:grid-cols-[21rem_minmax(0,1fr)] lg:items-start lg:gap-8">
         <section className="rounded-card border border-line bg-surface p-3 shadow-raised min-[360px]:p-4">
           <h2 id="players" className="mb-3 text-lg font-medium text-ink">
@@ -253,6 +262,8 @@ export function GameWalk() {
                     const n = e.target.valueAsNumber
                     if (!Number.isNaN(n)) changeLife(n)
                   }}
+                  // Tapping the field selects the number, as the life field on a tile does.
+                  onFocus={(e) => e.currentTarget.select()}
                 />
                 <button
                   type="button"

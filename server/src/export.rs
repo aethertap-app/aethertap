@@ -1,7 +1,7 @@
 //! Exports: what a computer's browser needs to write a print as a PDF, and the count of what was
 //! exported.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use aethertap_print::presets::{AiApply, Sheet};
 use axum::Json;
@@ -16,7 +16,7 @@ use crate::AppState;
 use crate::auth::Session;
 use crate::error::{AppError, AppResult};
 use crate::images;
-use crate::prints::{Slot, copies_by_card, counted_printing};
+use crate::prints::{Slot, card_values, copies_by_card, counted_printing};
 use crate::time::now;
 
 /// The one upscaling model, by its file under `/models/`.
@@ -41,7 +41,7 @@ impl Source {
         self.url
             .strip_prefix("https://lh3.googleusercontent.com/d/")
             .and_then(|rest| rest.strip_suffix("=s0"))
-            .map(|id| format!("/img/mpc/{id}"))
+            .map(|id| images::mpc_image(id, None))
             .or_else(|| crate::scryfall::proxied(&self.url))
             .unwrap_or_default()
     }
@@ -86,23 +86,38 @@ fn upscaled(dpi: u32, sheet: &Sheet) -> bool {
     ai.enabled && (ai.apply == AiApply::All || dpi < sheet.dpi)
 }
 
-/// Refuses a print that cannot be exported: one with no cards, or, by name, cards with no art to
-/// print. Asked before a print is exported, queued or sent.
-pub(crate) async fn printable(state: &AppState, slots: &[Option<Slot>]) -> AppResult<()> {
+/// The slots checked: the print has cards, and every card has art to print. The answer is every
+/// slot's art and its card's face name, in order; an empty slot is none.
+async fn checked_sources(
+    state: &AppState,
+    slots: &[Option<Slot>],
+) -> AppResult<Vec<Option<(Source, String)>>> {
     if slots.iter().flatten().next().is_none() {
         return Err(AppError::bad("The print has no cards"));
     }
-    slot_sources(state, slots).await?;
+    slot_sources(state, slots).await
+}
+
+/// Refuses a print that cannot be exported: one with no cards, or, by name, cards with no art to
+/// print. Asked before a print is exported, queued or sent.
+pub(crate) async fn printable(state: &AppState, slots: &[Option<Slot>]) -> AppResult<()> {
+    checked_sources(state, slots).await?;
     Ok(())
 }
 
-/// A print as it is saved, ready to export: its name, its sheet and its slots. One that waits for the
-/// user's answer, has no cards or has a card with no art to print is refused.
+/// A print as it is saved, ready to export: its name, its sheet, its slots and every slot's art
+/// and its card's face name. One that waits for the user's answer, has no cards or has a card with
+/// no art to print is refused.
 async fn exportable(
     state: &AppState,
     user_id: i64,
     id: i64,
-) -> AppResult<(String, Sheet, Vec<Option<Slot>>)> {
+) -> AppResult<(
+    String,
+    Sheet,
+    Vec<Option<Slot>>,
+    Vec<Option<(Source, String)>>,
+)> {
     let row = sqlx::query!(
         "SELECT name, sheet, slots FROM prints WHERE id = ? AND user_id = ?",
         id,
@@ -115,17 +130,24 @@ async fn exportable(
     let slots: Vec<Option<Slot>> =
         serde_json::from_str(&row.slots).map_err(|e| AppError::Internal(e.to_string()))?;
     crate::received::answered(state, user_id, id).await?;
-    printable(state, &slots).await?;
-    Ok((row.name, sheet, slots))
+    let sources = checked_sources(state, &slots).await?;
+    Ok((row.name, sheet, slots, sources))
 }
 
-/// A print's name as a file's.
+/// A print's name as a file's: the letters and digits of every language, and "print" when nothing
+/// is left of them.
 fn file_stem(name: &str) -> String {
-    name.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+    let stem: String = name
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '-' })
         .collect::<String>()
         .trim_matches('-')
-        .to_owned()
+        .to_owned();
+    if stem.is_empty() {
+        "print".to_owned()
+    } else {
+        stem
+    }
 }
 
 /// One picture of a print, as the browser prepares it.
@@ -161,11 +183,10 @@ pub async fn plan(
     axum::Extension(session): axum::Extension<Session>,
     UrlPath(id): UrlPath<i64>,
 ) -> AppResult<Json<Plan>> {
-    let (name, sheet, slots) = exportable(&state, session.user_id, id).await?;
-    let slot_sources = slot_sources(&state, &slots).await?;
-    let distinct = distinct_with_names(&slot_sources);
+    let (name, sheet, _slots, sources) = exportable(&state, session.user_id, id).await?;
+    let distinct = distinct_with_names(&sources);
     Ok(Json(Plan {
-        slots: picture_numbers(&slot_sources, &distinct),
+        slots: picture_numbers(&sources, &distinct),
         pieces: distinct
             .iter()
             .map(|(source, name)| Piece {
@@ -188,7 +209,7 @@ pub async fn exported(
     axum::Extension(session): axum::Extension<Session>,
     UrlPath(id): UrlPath<i64>,
 ) -> AppResult<StatusCode> {
-    let (_, _, slots) = exportable(&state, session.user_id, id).await?;
+    let (_, _, slots, _) = exportable(&state, session.user_id, id).await?;
     let by_card = copies_by_card(&state, counted_printing(&slots)).await?;
     let mut tx = crate::db::begin(&state.db).await?;
     count(&mut tx, id, by_card, now()).await?;
@@ -249,29 +270,20 @@ pub fn without_art<S: std::hash::BuildHasher>(
 
 /// Each slot's art and its card's face name, in order; an empty slot is none. A slot with no MPC
 /// art prints its card's Scryfall picture. The cards Scryfall has no picture of are refused
-/// together, by name: only those have no art to print.
+/// together, by name: only those have no art to print. Every printing's data is asked for at
+/// once, however many cards the print holds.
 async fn slot_sources(
     state: &AppState,
     slots: &[Option<Slot>],
 ) -> AppResult<Vec<Option<(Source, String)>>> {
-    let mut cards: HashMap<String, Value> = HashMap::new();
-    for slot in slots.iter().flatten() {
-        if !cards.contains_key(&slot.card) {
-            let data =
-                sqlx::query_scalar!("SELECT data FROM cards WHERE scryfall_id = ?", slot.card)
-                    .fetch_optional(&state.db)
-                    .await?
-                    .ok_or_else(|| AppError::Internal(format!("card {} not kept", slot.card)))?;
-            let card =
-                serde_json::from_str(&data).map_err(|e| AppError::Internal(e.to_string()))?;
-            cards.insert(slot.card.clone(), card);
-        }
-    }
+    let wanted: BTreeSet<String> = slots.iter().flatten().map(|s| s.card.clone()).collect();
+    let cards = card_values(state, &wanted).await?;
     let missing = without_art(slots, &cards);
     if !missing.is_empty() {
         return Err(AppError::bad(format!(
             "No art to print for: {}",
-            missing.join(", ")
+            // A card's own name may hold commas, so the names are told apart by "; ".
+            missing.join("; ")
         )));
     }
     let mut out = Vec::with_capacity(slots.len());
@@ -280,7 +292,9 @@ async fn slot_sources(
             out.push(None);
             continue;
         };
-        let card = &cards[&slot.card];
+        let Some(card) = cards.get(&slot.card) else {
+            return Err(AppError::Internal(format!("card {} not kept", slot.card)));
+        };
         let source = source(slot, card).ok_or_else(|| {
             AppError::Internal(format!("card {} passed the check without art", slot.card))
         })?;
@@ -341,6 +355,17 @@ mod tests {
         assert!(!upscaled(300, &sheet));
     }
 
+    #[test]
+    fn the_file_name_keeps_the_letters_of_every_language() {
+        assert_eq!(file_stem("Sol Ring 01"), "Sol-Ring-01");
+        // Letters of every language stay; a mark between words becomes the dash.
+        assert_eq!(file_stem("Über Deck"), "Über-Deck");
+        assert_eq!(file_stem("Прокси"), "Прокси");
+        // Nothing left of the name: the file is named "print", never ".pdf".
+        assert_eq!(file_stem("!!!"), "print");
+        assert_eq!(file_stem(""), "print");
+    }
+
     fn card(name: &str) -> Value {
         json!({ "name": name, "image_uris": { "png": "https://cards.scryfall.io/front.png" } })
     }
@@ -352,7 +377,6 @@ mod tests {
             art,
             by_hand: false,
             not_found: false,
-            origin: None,
         }
     }
 

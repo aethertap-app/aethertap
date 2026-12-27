@@ -84,11 +84,6 @@ class Api internal constructor(private val saved: Saved) {
     /** Whether the last call got an answer. The "Offline" mark follows it. */
     val reachable: StateFlow<Boolean> = reach
 
-    private val ended = MutableStateFlow(0)
-
-    /** Counts up when the server no longer knows the session, so the app asks to sign in again. */
-    val signedOut: StateFlow<Int> = ended
-
     private val jar = object : CookieJar {
         override fun loadForRequest(url: HttpUrl): List<Cookie> {
             val home = server?.toHttpUrlOrNull() ?: return emptyList()
@@ -150,9 +145,11 @@ class Api internal constructor(private val saved: Saved) {
         withContext(Dispatchers.IO) { exec(open(method, path, body?.toRequestBody(JSON), cache)) }
 
     private fun open(method: String, path: String, body: RequestBody?, cache: CacheControl? = null): Request {
+        // With no server there is nothing to ask; every caller takes this as no answer.
+        val home = server ?: throw OutOfReach(IllegalStateException("The app has no server to ask"))
         val needsBody = method == "POST" || method == "PUT" || method == "PATCH"
         val sent = body ?: if (needsBody) ByteArray(0).toRequestBody() else null
-        val built = Request.Builder().url(url(path)).method(method, sent)
+        val built = Request.Builder().url(home + path).method(method, sent)
         if (cache != null) built.cacheControl(cache)
         return built.build()
     }
@@ -162,7 +159,6 @@ class Api internal constructor(private val saved: Saved) {
         if (answer.isSuccessful) return answer
         val text = answer.use { it.body.string() }
         val said = runCatching { JSONObject(text).getString("error") }.getOrNull()
-        if (answer.code == 401 && !request.url.encodedPath.startsWith("/api/auth/sign-in")) ended.value++
         throw ApiError(answer.code, said ?: "The server returned an error: ${answer.code} ${answer.message}".trim())
     }
 
@@ -173,7 +169,19 @@ class Api internal constructor(private val saved: Saved) {
             reach.value = false
             throw OutOfReach(error)
         }
-        reach.value = true
+        // A redirect is no answer: the address is not this server's any more, and the page it leads
+        // to must not open inside the app.
+        if (answer.code in 300..399) {
+            val where = answer.header("Location").orEmpty()
+            answer.close()
+            reach.value = false
+            throw OutOfReach(
+                IOException(if (where.isEmpty()) "The address now answers elsewhere" else "The address now answers at $where"),
+            )
+        }
+        // A picture answered from the cache used no network; only a real answer says the server is
+        // in reach.
+        if (answer.networkResponse != null) reach.value = true
         return answer
     }
 

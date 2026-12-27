@@ -11,7 +11,7 @@ import {
   Scale,
   Search as SearchIcon,
 } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { memo, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 
@@ -48,15 +48,25 @@ import { Input } from '@/components/ui/input'
 import { Sheet, SheetContent, SheetFooter } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { useIsMobile } from '@/hooks/use-mobile'
-import { api, errorText, queryClient } from '@/lib/api'
+import { api, errorText } from '@/lib/api'
 import { canLead } from '@/lib/commander'
 import { controlClass } from '@/lib/control'
 import { cn } from '@/lib/utils'
-import { BOARDS, DECKS, deckKey, useCreateDeck, useDecks, type CardView, type Deck } from '@/lib/decks'
+import { BOARDS, addLine, settled, useCreateDeck, useDecks, type CardView, type Deck } from '@/lib/decks'
 import { useGlint } from '@/lib/done'
 import { useOpenCard } from '@/lib/open-card'
 import { settleAfterSearch } from '@/lib/search-focus'
-import { COLOUR_MODES, COMPARE, EMPTY, SPOILERS, toQuery, toggleColour, type Filters } from '@/lib/search-query'
+import {
+  COLOUR_MODES,
+  COMPARE,
+  EMPTY,
+  SPOILERS,
+  searchPress,
+  spoilersSort,
+  toQuery,
+  toggleColour,
+  type Filters,
+} from '@/lib/search-query'
 import { Option, Panel } from '@/components/panel'
 import { ResultStatsPanel } from '@/components/result-stats-panel'
 
@@ -123,22 +133,9 @@ export function SearchPage() {
       },
       { replace: true },
     )
-  const search = (query: string) => {
-    setDraft(query)
-    set('q', query.trim(), '')
-  }
   const isMobile = useIsMobile()
   const [filtersOpen, setFiltersOpen] = useState(false)
   const resultsTop = useRef<HTMLDivElement>(null)
-  // Pressing Search on a phone leaves the user at the first result, not at the box they typed in.
-  const submit = () => {
-    search(draft)
-    settleAfterSearch({
-      scrolled: window.scrollY > 0,
-      active: document.activeElement instanceof HTMLElement ? document.activeElement : null,
-      anchor: resultsTop.current,
-    })
-  }
   const results = useInfiniteQuery({
     queryKey: ['search', q, order, dir],
     enabled: q.trim().length > 0,
@@ -148,13 +145,33 @@ export function SearchPage() {
         `/api/cards/search?${new URLSearchParams({
           q,
           page: String(pageParam),
-          ...(order ? { order, dir } : {}),
+          // The direction goes on its own too: the arrow turns the list before a sort is chosen.
+          dir,
+          ...(order ? { order } : {}),
         })}`,
       ),
     getNextPageParam: (last, pages) => (last.has_more ? pages.length + 1 : undefined),
   })
-  const cards = results.data?.pages.flatMap((p) => p.cards) ?? []
+  // One list from the pages, built once, so typing in the box does not draw every card again.
+  const cards = useMemo(() => results.data?.pages.flatMap((p) => p.cards) ?? [], [results.data])
   const total = results.data?.pages[0]?.total ?? 0
+  const search = (query: string) => {
+    setDraft(query)
+    const next = searchPress(query, q)
+    // The same words as the last search leave the address alone, so the search is asked again;
+    // a failed search has no other way to run.
+    if (next === null) void results.refetch()
+    else set('q', next, '')
+  }
+  // Pressing Search on a phone leaves the user at the first result, not at the box they typed in.
+  const submit = () => {
+    search(draft)
+    settleAfterSearch({
+      scrolled: window.scrollY > 0,
+      active: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+      anchor: resultsTop.current,
+    })
+  }
 
   const clear = () => {
     setFilters(EMPTY)
@@ -162,10 +179,18 @@ export function SearchPage() {
   }
   // The query box follows the filters; it can still be typed in by hand after.
   const changeFilters = (f: Filters) => {
-    // Spoilers come newest spoiled first, unless a sort is already chosen.
-    if (f.spoilers && !filters.spoilers && !order) {
-      set('order', 'spoiled', '')
-      set('dir', 'desc', 'asc')
+    // Spoilers come newest spoiled first, unless a sort is already chosen. One change of the
+    // address: two in a row would let the second drop the first.
+    const sort = spoilersSort(f.spoilers, filters.spoilers, order)
+    if (sort) {
+      setParams(
+        (p) => {
+          p.set('order', sort.order)
+          p.set('dir', sort.dir)
+          return p
+        },
+        { replace: true },
+      )
     }
     setFilters(f)
     setDraft(toQuery(f))
@@ -174,7 +199,8 @@ export function SearchPage() {
     <div ref={resultsTop} className="min-w-0 space-y-6">
       {!q ? (
         <Notice>Search something</Notice>
-      ) : results.isError ? (
+      ) : results.isLoadingError ? (
+        // Only a failure with nothing to show replaces the results; a failed More says so beside them.
         <Notice tone="bad">{errorText(results.error)}</Notice>
       ) : results.isPending ? (
         <Loading label="Searching cards" />
@@ -212,7 +238,12 @@ export function SearchPage() {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => void results.fetchNextPage()}
+                onClick={() => {
+                  // The cards stay on screen when More fails, so the failure gets a toast of its own.
+                  void results
+                    .fetchNextPage({ throwOnError: true })
+                    .catch((error: unknown) => toast.error(errorText(error)))
+                }}
                 busy={results.isFetchingNextPage}
                 busyLabel="Loading"
               >
@@ -650,7 +681,8 @@ export function FilterSheetBody({
   )
 }
 
-function Art({ cards }: { cards: CardView[] }) {
+// Wrapped in memo: typing in the search box draws the page again, and the cards have not changed.
+const Art = memo(function Art({ cards }: { cards: CardView[] }) {
   const { open } = useOpenCard()
   return (
     <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
@@ -682,9 +714,10 @@ function Art({ cards }: { cards: CardView[] }) {
       ))}
     </div>
   )
-}
+})
 
-function Table({ cards }: { cards: CardView[] }) {
+// Wrapped in memo, as Art is.
+const Table = memo(function Table({ cards }: { cards: CardView[] }) {
   const { open } = useOpenCard()
   return (
     <>
@@ -697,7 +730,7 @@ function Table({ cards }: { cards: CardView[] }) {
       <MobileList cards={cards} />
     </>
   )
-}
+})
 /** The results table on a phone: one row per card with its name, mana cost, type and set,
  * the row opening the card. The same cards feed it; the table above is hidden below 768 px. */
 function MobileList({ cards }: { cards: CardView[] }) {
@@ -723,8 +756,8 @@ function MobileList({ cards }: { cards: CardView[] }) {
   )
 }
 
-/** Adds this exact printing to a board of any deck, or makes a new deck from it, through the
- * same import a pasted line uses. */
+/** Adds a card to a board of any deck, or makes a new deck from it, through the same import a
+ * pasted line uses. */
 function AddToDeck({ card }: { card: CardView }) {
   const decks = useDecks()
   const create = useCreateDeck()
@@ -737,10 +770,9 @@ function AddToDeck({ card }: { card: CardView }) {
   const importTo = (deckId: number, heading: string) =>
     api<Deck>(`/api/decks/${deckId}/import`, {
       method: 'POST',
-      body: { text: `${heading}\n1 ${card.name} (${card.set}) ${card.collector_number}` },
+      body: { text: addLine(card, heading) },
     }).then((updated) => {
-      queryClient.setQueryData(deckKey(deckId), updated)
-      void queryClient.invalidateQueries({ queryKey: DECKS })
+      settled(updated)
       return updated
     })
   const addTo = async (deckId: number, label: string) => {

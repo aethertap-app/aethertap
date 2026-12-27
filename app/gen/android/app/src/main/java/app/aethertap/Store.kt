@@ -3,9 +3,13 @@ package app.aethertap
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteOpenHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+/** The address prefix of the card searches, whose kept answers are the ones that pile up. */
+private const val SEARCH = "/api/cards/search?"
 
 /** A change made while the server could not be reached, sent in order when it can. */
 data class Waiting(
@@ -28,9 +32,6 @@ interface Store {
 
     suspend fun keep(path: String, text: String)
 
-    /** Forgets the answer at [path] and every answer under it, by `/` or `?`. */
-    suspend fun forget(path: String)
-
     /** Every change that waits, oldest first. */
     suspend fun waiting(): List<Waiting>
 
@@ -44,10 +45,16 @@ interface Store {
      * `/api/decks/-5` touches `/api/decks/-5/cards/1` but never `/api/decks/-55`. */
     suspend fun moveWaiting(from: String, to: String)
 
+    /** Gives the waiting change [id] a new body. */
+    suspend fun updateBody(id: Long, body: String)
+
     suspend fun value(name: String): String?
 
     /** A null [text] forgets the value. */
     suspend fun setValue(name: String, text: String?)
+
+    /** Forgets the value at [name] while it still holds [text]; a value changed in between stays. */
+    suspend fun clearValue(name: String, text: String)
 
     /** Forgets everything kept: answers, waiting changes and values. */
     suspend fun clear()
@@ -68,23 +75,38 @@ class SqlStore(context: Context) : SQLiteOpenHelper(context, "app.db", null, 1),
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 
     override suspend fun answer(path: String): String? = withContext(Dispatchers.IO) {
-        readableDatabase.query("answers", arrayOf("json"), "path = ?", arrayOf(path), null, null, null).use {
-            if (it.moveToFirst()) it.getString(0) else null
+        try {
+            readableDatabase.query("answers", arrayOf("json"), "path = ?", arrayOf(path), null, null, null).use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        } catch (_: SQLiteException) {
+            // Android reads at most 2 MB of a row at once; a row too big for that reads as no
+            // answer, and the server is asked again.
+            null
         }
     }
 
     override suspend fun keep(path: String, text: String) = withContext(Dispatchers.IO) {
-        writableDatabase.execSQL(
+        val db = writableDatabase
+        // A text over 1.5 MB could never be read back; the path is forgotten instead of kept, so
+        // an older, smaller answer is not shown as if it were current, and the server answers it.
+        if (text.length > 1_500_000) {
+            db.delete("answers", "path = ?", arrayOf(path))
+            return@withContext
+        }
+        db.execSQL(
             "INSERT OR REPLACE INTO answers (path, json) VALUES (?, ?)",
             arrayOf(path, text),
         )
-    }
-
-    override suspend fun forget(path: String) = withContext(Dispatchers.IO) {
-        writableDatabase.execSQL(
-            "DELETE FROM answers WHERE path = ? OR path LIKE ? OR path LIKE ?",
-            arrayOf(path, "$path/%", "$path?%"),
-        )
+        // Search answers pile up, each page of results its own row; only the newest 200 stay. A
+        // replaced row gets a new rowid, so the newest are the highest.
+        if (path.startsWith(SEARCH)) {
+            db.execSQL(
+                "DELETE FROM answers WHERE path LIKE ? AND rowid NOT IN " +
+                    "(SELECT rowid FROM answers WHERE path LIKE ? ORDER BY rowid DESC LIMIT 200)",
+                arrayOf("$SEARCH%", "$SEARCH%"),
+            )
+        }
     }
 
     override suspend fun waiting(): List<Waiting> = withContext(Dispatchers.IO) {
@@ -161,6 +183,10 @@ class SqlStore(context: Context) : SQLiteOpenHelper(context, "app.db", null, 1),
         )
     }
 
+    override suspend fun updateBody(id: Long, body: String) = withContext(Dispatchers.IO) {
+        writableDatabase.execSQL("UPDATE waiting SET body = ? WHERE id = ?", arrayOf<Any>(body, id))
+    }
+
     override suspend fun value(name: String): String? = withContext(Dispatchers.IO) {
         readableDatabase.query("kept", arrayOf("value"), "name = ?", arrayOf(name), null, null, null).use {
             if (it.moveToFirst()) it.getString(0) else null
@@ -173,6 +199,10 @@ class SqlStore(context: Context) : SQLiteOpenHelper(context, "app.db", null, 1),
         } else {
             writableDatabase.execSQL("INSERT OR REPLACE INTO kept (name, value) VALUES (?, ?)", arrayOf(name, text))
         }
+    }
+
+    override suspend fun clearValue(name: String, text: String) = withContext(Dispatchers.IO) {
+        writableDatabase.execSQL("DELETE FROM kept WHERE name = ? AND value = ?", arrayOf(name, text))
     }
 
     override suspend fun clear() = withContext(Dispatchers.IO) {

@@ -1,9 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { PlayingNow } from '@/components/live-games'
+import { GameClock, PlayingNow } from '@/components/live-games'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { LIVE_GAMES, type LiveGame, type LiveSeat } from '@/lib/live-games'
 
@@ -62,37 +62,26 @@ describe('Playing now', () => {
     expect(renderBoard([goingOn('g1', 10)])).toContain('Playing now')
   })
 
-  it('shows the first games as cards and the rest as rows under "N more"', () => {
-    const six = [106, 105, 104, 103, 102, 101].map((at, i) => goingOn(`g${i}`, at))
-    const html = renderBoard(six)
-    // A card says whose turn it is; a row does not. Four cards say it four times.
-    expect(count(html, /to play/g)).toBe(4)
-    expect(html).toContain('>2 more<')
-    expect(html).not.toContain('No change for a day')
+  it('shows the game changed last large on top, and every game in the list under it', () => {
+    const html = renderBoard([goingOn('g1', 101, { turn: 4 }), goingOn('g2', 102, { turn: 7 })])
+    expect(count(html, /to play/g)).toBe(1)
+    expect(html).toContain('Turn 7, Ana to play')
+    // The list holds the large one too.
+    expect(count(html, /Turn 7/g)).toBe(2)
+    expect(count(html, /Turn 4/g)).toBe(1)
   })
 
-  it('puts the games with no change for a day last, under their heading', () => {
-    const active = goingOn('a1', 10)
-    const stalledGone = goingOn('s1', 9, { stalled: true, is_host: false, seated: true, seats: [aSeat('Zeno')] })
-    const html = renderBoard([stalledGone, active])
-    expect(html).toContain('No change for a day · 1')
-    const heading = html.indexOf('No change for a day')
-    expect(html.indexOf('Ana')).toBeGreaterThan(-1)
-    expect(html.indexOf('Ana')).toBeLessThan(heading)
-    expect(html.indexOf('Zeno')).toBeGreaterThan(heading)
+  it('counts the games the user hosts up to ten, and past it', () => {
+    const hosted = (n: number) => Array.from({ length: n }, (_, i) => goingOn(`g${i}`, i))
+    const sits = goingOn('sits', 1, { is_host: false, seated: true })
+    expect(renderBoard([...hosted(3), sits])).toContain('>3 of 10<')
+    expect(renderBoard(hosted(12))).toContain('>12 of 10<')
   })
 
-  it('counts the stalled ones in the heading and walks them past the card places', () => {
-    const active = goingOn('a1', 10)
-    const stalled = [5, 4, 3, 2, 1].map((at, i) =>
-      goingOn(`s${i}`, at, { stalled: true, is_host: false, seated: true, seats: [aSeat(`St${i}`)] }),
-    )
-    const html = renderBoard([active, ...stalled])
-    expect(html).toContain('No change for a day · 5')
-    const heading = html.indexOf('No change for a day')
-    for (let i = 0; i < 5; i++) {
-      expect(html.indexOf(`St${i}`)).toBeGreaterThan(heading)
-    }
+  it('says which games the server does not have yet', () => {
+    expect(renderBoard([goingOn('g1', 10)])).not.toContain('Not sent yet')
+    expect(renderBoard([goingOn('g1', 10, { pending: true })])).toContain('Not sent yet')
+    expect(renderBoard([goingOn('g1', 10, { unsent: true })])).toContain('Not sent yet')
   })
 
   it('gives the host Resume, End and Discard, and an admin who sits in it End and Discard but no Resume', () => {
@@ -159,22 +148,22 @@ describe('Playing now', () => {
     const html = renderBoard([goingOn('g1', 10, { seats: [aSeat('Ana', { commanders: ['Ghip'] })] })])
     // The commander still shows; nothing of a record, and never a zero percentage.
     expect(html).toContain('>Ghip<')
-    expect(html).not.toContain('%')
+    expect(html).not.toMatch(/\d%</)
     expect(html).not.toContain(' W / ')
   })
 
   it('gives a row Resume to its host, and a named menu for End and Discard', () => {
-    const five = [105, 104, 103, 102, 101].map((at, i) => goingOn(`g${i}`, at))
-    const html = renderBoard(five)
-    // The fifth game is a row: the host keeps Resume, and closing goes through the menu button.
-    expect(count(html, />Resume</g)).toBe(5)
-    expect(html).toContain('aria-label="End or discard this game"')
-    const closed = renderBoard([
-      ...[104, 103, 102, 101].map((at, i) => goingOn(`g${i}`, at)),
-      goingOn('g4', 100, { is_host: false, can_close: false, seated: true }),
+    const html = renderBoard([goingOn('g1', 102), goingOn('g2', 101)])
+    // One in the large game and one in each row; in a row, closing goes through the menu button.
+    expect(count(html, />Resume</g)).toBe(3)
+    expect(count(html, /End or discard this game/g)).toBe(2)
+    // A game the user only sits in offers neither, and says whose it is.
+    const both = renderBoard([
+      goingOn('g1', 102),
+      goingOn('g2', 101, { is_host: false, can_close: false, seated: true }),
     ])
-    // The row game the user may not close offers no menu button.
-    expect(closed).not.toContain('End or discard this game')
+    expect(count(both, /End or discard this game/g)).toBe(1)
+    expect(both).toContain('Hosted by zed')
   })
 })
 
@@ -189,7 +178,7 @@ describe('Spectate games', () => {
     expect(own).not.toContain('Watch')
     expect(count(html, /aria-label="Watch zed\u2019s game"/g)).toBe(2)
     expect(spectate).not.toContain('Resume')
-    expect(html).not.toContain('aria-label="End or discard this game"')
+    expect(spectate).not.toContain('End or discard this game')
   })
 
   it('stands without Playing now while the user has no game of their own', () => {
@@ -208,5 +197,15 @@ describe('Spectate games', () => {
     const html = renderBoard([theirs('a', 9, { can_close: true, stalled: true })])
     expect(html).toContain('aria-label="End or discard this game"')
     expect(html).toContain('No change for a day')
+  })
+})
+
+describe('the running clock', () => {
+  afterEach(() => vi.useRealTimers())
+  it('draws the game\u2019s length and holds its own second', () => {
+    // One minute and five seconds past the start reads 01:05, and nothing else is drawn.
+    vi.useFakeTimers()
+    vi.setSystemTime(1_764_000_065_000)
+    expect(renderToStaticMarkup(<GameClock startedAt={1_764_000_000_000} />)).toBe('01:05')
   })
 })

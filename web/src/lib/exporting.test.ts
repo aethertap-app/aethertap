@@ -57,6 +57,25 @@ describe('exportHere', () => {
   }
   const going = new AbortController().signal
 
+  /** A page whose worker errors as it is asked to start, with these words. */
+  function workerErroring(message: string) {
+    asked = []
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      asked.push(`${init?.method} ${url}`)
+      return { ok: true, status: url.endsWith('plan') ? 200 : 204, json: async () => plan }
+    })
+    vi.stubGlobal(
+      'Worker',
+      class {
+        onerror: ((e: ErrorEvent) => void) | null = null
+        postMessage() {
+          this.onerror?.({ message } as ErrorEvent)
+        }
+        terminate() {}
+      },
+    )
+  }
+
   it('saves the PDF and the cut file and counts the print', async () => {
     page([
       { step: 'preparing', done: 0, total: 2, part: 0 },
@@ -85,5 +104,15 @@ describe('exportHere', () => {
     const run = exportHere(4, () => cancel.abort(), cancel.signal)
     await expect(run).rejects.toThrow()
     expect(ended).toBe(1)
+  })
+
+  it('says Aethertap was updated when the worker script could not be loaded', async () => {
+    workerErroring('')
+    await expect(exportHere(4, () => {}, going)).rejects.toThrow('Aethertap was updated. Reload the page.')
+  })
+
+  it('keeps the message of a worker error that has one', async () => {
+    workerErroring('The worker fell over')
+    await expect(exportHere(4, () => {}, going)).rejects.toThrow('The worker fell over')
   })
 })

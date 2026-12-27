@@ -36,7 +36,10 @@ impl Board {
         Self::ALL.into_iter().find(|b| b.key() == key)
     }
 
-    /// The board a section header names, such as "Commander" or "// Sideboard".
+    /// The board a section header names, such as "Commander" or "// Sideboard". A line is a
+    /// heading when the word stands alone or has nothing but a count after it, as in "Commander
+    /// (1)" or "Sideboard:"; a card whose name starts with a header word, "Commander Liara
+    /// Portyr", is a card, not a heading.
     fn from_header(text: &str) -> Option<Self> {
         let t = text
             .trim()
@@ -44,16 +47,41 @@ impl Board {
             .trim()
             .trim_end_matches(':')
             .to_ascii_lowercase();
-        let t = t.split_whitespace().next().unwrap_or_default();
-        match t {
+        let (word, rest) = match t.split_once(char::is_whitespace) {
+            Some((word, rest)) => (word, rest),
+            None => (t.as_str(), ""),
+        };
+        let board = match word {
             "commander" | "commanders" => Some(Self::Commander),
-            "deck" | "main" | "mainboard" | "maindeck" => Some(Self::Main),
+            // The main board, by its own names and by the card types a list copied from a deck
+            // site groups its cards under.
+            "deck" | "main" | "mainboard" | "maindeck" | "creature" | "creatures" | "instant"
+            | "instants" | "sorcery" | "sorceries" | "artifact" | "artifacts" | "enchantment"
+            | "enchantments" | "planeswalker" | "planeswalkers" | "battle" | "battles" | "land"
+            | "lands" => Some(Self::Main),
             "sideboard" | "side" | "companion" => Some(Self::Side),
             "maybeboard" | "maybe" | "considering" => Some(Self::Maybe),
             "tokens" | "token" => Some(Self::Tokens),
             _ => None,
+        }?;
+        // Nothing but a count may follow the word: "(1)", "(30)", "12".
+        if rest.trim().is_empty() || is_count(rest) {
+            Some(board)
+        } else {
+            None
         }
     }
+}
+
+/// Whether the text after a heading word is nothing but a count: digits, however they are
+/// wrapped in brackets or marked with an x.
+fn is_count(text: &str) -> bool {
+    let text = text
+        .trim()
+        .trim_start_matches(['(', '[', '{'])
+        .trim_end_matches([')', ']', '}'])
+        .trim_end_matches(['x', 'X']);
+    !text.is_empty() && text.chars().all(|c| c.is_ascii_digit())
 }
 
 /// Languages Scryfall knows, by its own codes.
@@ -112,6 +140,9 @@ pub fn parse(text: &str) -> Parsed {
     // Tokens header does not rule out the trailing commanders: Moxfield's Plain Text export may
     // have a `SIDEBOARD:` block before them.
     let mut main_or_commander_seen = false;
+    // An Arena export begins with a line that is just "About" and the deck's name line right
+    // after it; neither is a card.
+    let mut after_about = false;
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() {
@@ -122,6 +153,17 @@ pub fn parse(text: &str) -> Parsed {
             last_block = out.lines.len();
             last_block_is_header = false;
             blank = false;
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower == "about" {
+            after_about = true;
+            continue;
+        }
+        if after_about {
+            after_about = false;
+            if lower.split_whitespace().next() == Some("name") {
+                continue;
+            }
         }
         let headerish = !line.starts_with(|c: char| c.is_ascii_digit());
         if headerish && let Some(b) = Board::from_header(line) {
@@ -162,6 +204,7 @@ pub fn parse(text: &str) -> Parsed {
 }
 
 fn parse_line(line: &str, board: Board) -> Result<Line, String> {
+    let mut board = board;
     let mut rest = line.to_owned();
 
     // Quantity: "1x Name", "1 Name", or none.
@@ -210,7 +253,9 @@ fn parse_line(line: &str, board: Board) -> Result<Line, String> {
         }
     }
 
-    // A trailing [Category] after a set and number, or after the name.
+    // A trailing [Category] after a set and number, or after the name. A bracket that begins
+    // with a board name decides the board instead: Archidekt writes each line's group there,
+    // with marks such as {top} following it. Any other text stays the category.
     let mut category = None;
     if rest.ends_with(']')
         && let Some(open) = rest.rfind('[')
@@ -219,7 +264,11 @@ fn parse_line(line: &str, board: Board) -> Result<Line, String> {
         let before = rest[..open].trim_end();
         // "[c19] {221}" is a set, not a category: only take it when it is not followed by a number.
         if !inner.is_empty() && !before.is_empty() {
-            category = Some(inner);
+            // With several parts separated by commas, the first that names a board counts.
+            match inner.split(',').find_map(bracket_board) {
+                Some(b) => board = b,
+                None => category = Some(inner),
+            }
             rest = before.to_owned();
         }
     }
@@ -283,6 +332,27 @@ fn split_printing(s: &str) -> Option<(String, String, Option<String>)> {
         }
         if number_ok(after) {
             return Some((name, set.to_owned(), Some(after.to_owned())));
+        }
+    }
+    None
+}
+
+/// The board a bracketed part names, when its text is a board word on its own, or that word
+/// followed by a `{` mark, as in "Commander{top}"; spaces between are fine. Anything else, such
+/// as "Commander staples", is a category, not a board.
+fn bracket_board(part: &str) -> Option<Board> {
+    let part = part.trim().to_ascii_lowercase();
+    for (word, board) in [
+        ("commander", Board::Commander),
+        ("sideboard", Board::Side),
+        ("maybeboard", Board::Maybe),
+        ("tokens", Board::Tokens),
+    ] {
+        if let Some(rest) = part.strip_prefix(word) {
+            let rest = rest.trim_start();
+            if rest.is_empty() || rest.starts_with('{') {
+                return Some(board);
+            }
         }
     }
     None
@@ -463,5 +533,89 @@ mod tests {
         let p = parse("0 Sol Ring\n1x \n1 Sol Ring");
         assert_eq!(p.lines.len(), 1);
         assert_eq!(p.unreadable.len(), 2);
+    }
+
+    #[test]
+    fn card_types_head_the_main_board() {
+        // A list copied from a deck site heads its groups with card types; the cards under them
+        // stay on the main board, whatever header came before, and "// Lands (36)" too.
+        let p = parse(
+            "Commander (1)\n1 Krenko, Mob Boss\n\nCreatures (30)\n1 Sol Ring\n\n// Lands (36)\n1 Mountain\n",
+        );
+        assert!(p.unreadable.is_empty(), "{:?}", p.unreadable);
+        let boards: Vec<_> = p.lines.iter().map(|l| (l.name.as_str(), l.board)).collect();
+        assert_eq!(
+            boards,
+            vec![
+                ("Krenko, Mob Boss", Board::Commander),
+                ("Sol Ring", Board::Main),
+                ("Mountain", Board::Main),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_card_whose_name_starts_with_a_header_word_is_a_card() {
+        // Only a count may follow a heading's word, so these two are cards and not headings.
+        let p = parse("Deck\nCommander Liara Portyr\nLand Tax\n");
+        assert!(p.unreadable.is_empty(), "{:?}", p.unreadable);
+        let names: Vec<_> = p.lines.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, vec!["Commander Liara Portyr", "Land Tax"]);
+        assert!(p.lines.iter().all(|l| l.board == Board::Main));
+        // "Commander (1)" is still a heading.
+        let p = parse("Commander (1)\n1 Krenko, Mob Boss\n");
+        assert_eq!(p.lines.len(), 1);
+        assert_eq!(p.lines[0].board, Board::Commander);
+    }
+
+    #[test]
+    fn the_start_of_an_arena_export_is_not_two_cards() {
+        // "About" and the deck's name line right after it are skipped; the line after a name
+        // line that is not one is read as ever.
+        let p = parse("About\nName Krenko, Mob Boss\n\nDeck\n1 Sol Ring\n");
+        assert!(p.unreadable.is_empty(), "{:?}", p.unreadable);
+        assert_eq!(p.lines.len(), 1);
+        assert_eq!(p.lines[0].name.as_str(), "Sol Ring");
+        let p = parse("About\nDeck\n1 Sol Ring\n");
+        assert_eq!(p.lines.len(), 1);
+        assert_eq!(p.lines[0].board, Board::Main);
+    }
+
+    #[test]
+    fn an_archidekt_bracket_chooses_its_board() {
+        // The group Archidekt writes at the end of a line decides the board, however the marks
+        // that follow read.
+        let p = parse(
+            "1x Krenko, Mob Boss (ddt) 52 [Commander{top}]\n1x Opt (xln) 65 [Maybeboard{noDeck}{noPrice}]\n1x Pyroblast (sta) 154 [Sideboard]\n1x Treasure Token [Tokens]\n",
+        );
+        assert!(p.unreadable.is_empty(), "{:?}", p.unreadable);
+        let boards: Vec<_> = p.lines.iter().map(|l| (l.name.as_str(), l.board)).collect();
+        assert_eq!(
+            boards,
+            vec![
+                ("Krenko, Mob Boss", Board::Commander),
+                ("Opt", Board::Maybe),
+                ("Pyroblast", Board::Side),
+                ("Treasure Token", Board::Tokens),
+            ]
+        );
+        // In any case, and with several parts the first that names a board counts; the bracket
+        // is no longer a category.
+        let l = one("1x Sol Ring [Ramp, Commander]");
+        assert_eq!(l.board, Board::Commander);
+        assert_eq!(l.category, None);
+        let l = one("1x Sol Ring [commander{top}]");
+        assert_eq!(l.board, Board::Commander);
+        // A category that merely begins with a board word stays the category: the word must be
+        // the whole text, or followed by a `{` mark.
+        let l = one("1x Sol Ring [Commander staples]");
+        assert_eq!(l.board, Board::Main);
+        assert_eq!(l.category.as_deref(), Some("Commander staples"));
+        // Any other text stays the category, as now.
+        let l = one("1 Rhystic Study [Draw]");
+        assert_eq!(
+            (l.name.as_str(), l.category.as_deref(), l.board),
+            ("Rhystic Study", Some("Draw"), Board::Main)
+        );
     }
 }

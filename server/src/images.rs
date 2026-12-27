@@ -3,11 +3,11 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use axum::body::Body;
 use axum::extract::{Path as UrlPath, Query, State};
-use axum::http::{HeaderValue, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -18,9 +18,38 @@ use crate::error::{AppError, AppResult};
 use crate::outside::{ANSWER_CAP, Unread, read_capped};
 use crate::time;
 
+/// The host MPC Autofill's pictures live at; only its fetches are gated and asked again.
+const GOOGLE_HOST: &str = "https://lh3.googleusercontent.com/";
+
+/// The width a scan's picture is asked at when its place is probed: a small copy, quick to fetch.
+const PROBE_WIDTH: u32 = 64;
+
+/// The Google Drive address of an MPC Autofill scan: full size (`=s0`) when `width` is none, else
+/// a small copy at that width, clamped as the proxy serves them.
+pub fn mpc_address(id: &str, width: Option<u32>) -> String {
+    let size = width.map_or_else(|| "s0".to_owned(), |w| format!("w{}", w.clamp(64, 2400)));
+    format!("{GOOGLE_HOST}d/{id}={size}")
+}
+
 /// Full size MPC Autofill art, for exports.
 pub fn mpc_full(id: &str) -> String {
-    format!("https://lh3.googleusercontent.com/d/{id}=s0")
+    mpc_address(id, None)
+}
+
+/// The address an MPC Autofill scan is served at through the proxy, with the picture's ending
+/// `.jpg`; a small copy when `width` is given, full size when none. Both the ending and the plain
+/// id answer the same picture; decks and phones hold the plain one.
+pub fn mpc_image(id: &str, width: Option<u32>) -> String {
+    match width {
+        Some(w) => format!("/img/mpc/{id}.jpg?w={w}"),
+        None => format!("/img/mpc/{id}.jpg"),
+    }
+}
+
+/// The Google Drive id of an `/img/mpc/` address: the picture's ending `.jpg` is taken off when it
+/// is there, so both forms of the address are the same picture.
+fn scan_id(rest: &str) -> &str {
+    rest.strip_suffix(".jpg").unwrap_or(rest)
 }
 
 /// Full originals are kept apart from the small screen images, in this folder under `img/`, so
@@ -113,12 +142,9 @@ fn upstream(kind: &str, rest: &str, q: &ImageQuery) -> Option<String> {
         {
             Some(format!("https://svgs.scryfall.io/card-symbols/{rest}"))
         }
-        // A Google Drive file id; lh3 serves it with CORS and without the download page.
-        "mpc" if safe(rest, &['-', '_']) => {
-            let size =
-                q.w.map_or_else(|| "s0".to_owned(), |w| format!("w{}", w.clamp(64, 2400)));
-            Some(format!("https://lh3.googleusercontent.com/d/{rest}={size}"))
-        }
+        // A Google Drive file id; lh3 serves it with CORS and without the download page. The
+        // picture's ending `.jpg` may be on the address or off: both are the same picture.
+        "mpc" if safe(scan_id(rest), &['-', '_']) => Some(mpc_address(scan_id(rest), q.w)),
         _ => None,
     }
 }
@@ -171,7 +197,7 @@ pub(crate) fn sniff(bytes: &[u8]) -> &'static str {
 }
 
 /// The name a cached image is kept under: the hex SHA-256 of its address.
-pub(crate) fn cache_path(dir: &Path, url: &str) -> PathBuf {
+pub fn cache_path(dir: &Path, url: &str) -> PathBuf {
     dir.join(hex::encode(Sha256::digest(url.as_bytes())))
 }
 
@@ -204,8 +230,12 @@ async fn square(state: &AppState, url: &str) -> AppResult<Vec<u8>> {
     let keyed = format!("{url}#square");
     let file = cache_path(&cache_dir(state, &keyed), &keyed);
     if let Ok(bytes) = tokio::fs::read(&file).await {
-        touch(&file);
-        return Ok(bytes);
+        // A file left empty or broken by a power cut is no picture: it is made again from the
+        // original.
+        if sniff(&bytes) != "application/octet-stream" {
+            touch(&file);
+            return Ok(bytes);
+        }
     }
     let original = cached(state, url).await?;
     let made = tokio::task::spawn_blocking(move || crate::export::square_preview(&original))
@@ -226,8 +256,12 @@ pub async fn cached(state: &AppState, url: &str) -> AppResult<Vec<u8>> {
     let dir = cache_dir(state, url);
     let file = cache_path(&dir, url);
     if let Ok(bytes) = tokio::fs::read(&file).await {
-        touch(&file);
-        return Ok(bytes);
+        // A file left empty or broken by a power cut is no picture: it is fetched again, rather
+        // than served and kept for a year.
+        if sniff(&bytes) != "application/octet-stream" {
+            touch(&file);
+            return Ok(bytes);
+        }
     }
     let bytes = fetch(state, url).await?;
     let bytes = to_jpeg(url, bytes).await?;
@@ -277,19 +311,69 @@ async fn to_jpeg(url: &str, bytes: Vec<u8>) -> AppResult<Vec<u8>> {
     }
 }
 
+/// Whether a scan's picture can be had: yes, a clear no, or too busy to tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Probe {
+    /// The picture can be had.
+    Had,
+    /// A clear no: the host says the file is not there, or answers with no picture at all.
+    No,
+    /// Google could not be asked: it asked to slow down again, failed, or could not be reached.
+    Busy,
+}
+
+/// Asks for one scan's picture at the probe width, through the cache as the browser's own ask went,
+/// and tells whether it can be had.
+pub async fn probe(state: &AppState, id: &str) -> Probe {
+    match cached(state, &mpc_address(id, Some(PROBE_WIDTH))).await {
+        Ok(_) => Probe::Had,
+        Err(e) => outcome(&e),
+    }
+}
+
+/// How a failed ask reads: a clear no only on a 4xx of its own other than 429, or on an answer
+/// that is no picture; a 429 again, a 5xx, no connection, or anything else is too busy to tell.
+fn outcome(error: &AppError) -> Probe {
+    match error {
+        AppError::NoPicture => Probe::No,
+        AppError::Outside { status, .. } if matches!(status, 400..=499) && *status != 429 => {
+            Probe::No
+        }
+        _ => Probe::Busy,
+    }
+}
+
+/// How many pictures may be on their way to Google at once, across all of Aethertap: Google may
+/// slow the server down, so no more of its pictures go at a time than these.
+const GOOGLE_PAR: usize = 8;
+/// The gate on Google's pictures, held by every fetch of one while it is on its way.
+static GOOGLE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(GOOGLE_PAR);
+
 async fn fetch(state: &AppState, url: &str) -> AppResult<Vec<u8>> {
-    let mut response =
-        state
-            .outside
-            .client()
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| AppError::Outside {
-                service: "Image host",
-                status: 0,
-                detail: e.to_string(),
-            })?;
+    // Only Google's host is gated, and asked once more after a 429; the others answer once.
+    fetch_gated(state, url, url.starts_with(GOOGLE_HOST)).await
+}
+
+/// The fetch behind the Google gate: at most eight pictures at a time go to it, and a 429 is
+/// asked once more, a second later. `gated` is false for the other hosts, which answer once.
+async fn fetch_gated(state: &AppState, url: &str, gated: bool) -> AppResult<Vec<u8>> {
+    // The permit is held while the picture is on its way, the retry and the reading among them.
+    let _permit = if gated {
+        Some(
+            GOOGLE
+                .acquire()
+                .await
+                .map_err(|e| AppError::Internal(e.to_string()))?,
+        )
+    } else {
+        None
+    };
+    let mut response = send(state, url).await?;
+    if gated && response.status() == StatusCode::TOO_MANY_REQUESTS {
+        // A 429 is asked once more, a second later; a second 429 stands for the ask.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        response = send(state, url).await?;
+    }
     let status = response.status();
     if !status.is_success() {
         return Err(AppError::Outside {
@@ -315,13 +399,23 @@ async fn fetch(state: &AppState, url: &str) -> AppResult<Vec<u8>> {
             },
         })?;
     if sniff(&bytes) == "application/octet-stream" {
-        return Err(AppError::Outside {
-            service: "Image host",
-            status: 0,
-            detail: "not an image".into(),
-        });
+        return Err(AppError::NoPicture);
     }
     Ok(bytes)
+}
+
+async fn send(state: &AppState, url: &str) -> AppResult<reqwest::Response> {
+    state
+        .outside
+        .client()
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| AppError::Outside {
+            service: "Image host",
+            status: 0,
+            detail: e.to_string(),
+        })
 }
 
 pub(crate) fn image_response(bytes: Vec<u8>) -> Response {
@@ -624,5 +718,232 @@ mod tests {
             png
         );
         assert_eq!(to_jpeg(small, jpg.clone()).await.unwrap(), jpg);
+    }
+
+    #[tokio::test]
+    async fn a_broken_kept_file_is_fetched_again() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // A small local server that answers with a picture's first bytes.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut asked = [0; 1024];
+                    let _ = stream.read(&mut asked).await;
+                    let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        png.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(&png).await;
+                });
+            }
+        });
+        let dir = tempfile::TempDir::new().unwrap();
+        let state = crate::start(dir.path()).await.unwrap();
+        let url = format!("http://{at}/pic.png");
+        let file = cache_path(&cache_dir(&state, &url), &url);
+        // A file left empty by a power cut: no picture in it, and the next ask must not serve
+        // it as one.
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"").unwrap();
+        let bytes = cached(&state, &url).await.unwrap();
+        assert_eq!(sniff(&bytes), "image/png");
+        // And the kept file holds the picture now, so the next read stands.
+        let kept = std::fs::read(&file).unwrap();
+        assert_eq!(sniff(&kept), "image/png");
+    }
+
+    #[test]
+    fn both_address_forms_are_the_same_picture_and_the_same_kept_file() {
+        let plain = upstream("mpc", "abc", &q(None, Some(400)));
+        let ending = upstream("mpc", "abc.jpg", &q(None, Some(400)));
+        assert_eq!(plain, ending);
+        assert_eq!(
+            plain.as_deref(),
+            Some("https://lh3.googleusercontent.com/d/abc=w400")
+        );
+        // The kept file is named by the address, so both forms keep the one picture.
+        assert_eq!(
+            cache_path(Path::new("img"), plain.as_deref().unwrap()),
+            cache_path(Path::new("img"), ending.as_deref().unwrap())
+        );
+        // The full size form is the same too.
+        assert_eq!(
+            upstream("mpc", "abc.jpg", &q(None, None)),
+            Some(mpc_full("abc"))
+        );
+    }
+
+    #[test]
+    fn the_addresses_written_carry_the_pictures_ending() {
+        assert_eq!(mpc_image("abc", Some(600)), "/img/mpc/abc.jpg?w=600");
+        assert_eq!(mpc_image("abc", None), "/img/mpc/abc.jpg");
+    }
+
+    #[test]
+    fn a_clear_no_and_a_busy_ask_are_told_apart() {
+        let outside = |status: u16| AppError::Outside {
+            service: "Image host",
+            status,
+            detail: String::new(),
+        };
+        // A clear no: a 4xx of its own other than 429, or an answer that is no picture.
+        assert_eq!(outcome(&outside(403)), Probe::No);
+        assert_eq!(outcome(&outside(404)), Probe::No);
+        assert_eq!(outcome(&outside(410)), Probe::No);
+        assert_eq!(outcome(&AppError::NoPicture), Probe::No);
+        // A 429 again, a 5xx, no connection, or anything else is too busy to tell.
+        assert_eq!(outcome(&outside(429)), Probe::Busy);
+        assert_eq!(outcome(&outside(500)), Probe::Busy);
+        assert_eq!(outcome(&outside(0)), Probe::Busy);
+        assert_eq!(outcome(&AppError::bad("Image too large")), Probe::Busy);
+    }
+
+    /// A small local server for the fetch tests: it answers each ask in turn with what `answers`
+    /// names, the last one standing for every ask after it.
+    async fn fetch_server(answers: Vec<&'static str>) -> std::net::SocketAddr {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let answers = std::sync::Arc::new(answers);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (asked, answers) = (
+                    std::sync::Arc::clone(&asked),
+                    std::sync::Arc::clone(&answers),
+                );
+                tokio::spawn(async move {
+                    let mut buf = [0; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let n = asked.fetch_add(1, Ordering::Relaxed);
+                    let answer = answers
+                        .get(n)
+                        .copied()
+                        .unwrap_or_else(|| answers[answers.len() - 1]);
+                    let (head, body): (String, Vec<u8>) = match answer {
+                        "429" => (
+                            "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                .to_owned(),
+                            Vec::new(),
+                        ),
+                        "text" => (
+                            "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n"
+                                .to_owned(),
+                            b"oops".to_vec(),
+                        ),
+                        _ => (
+                            "HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\n"
+                                .to_owned(),
+                            vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A],
+                        ),
+                    };
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                });
+            }
+        });
+        at
+    }
+
+    #[tokio::test]
+    async fn a_429_from_google_is_asked_once_more_a_second_later() {
+        let at = fetch_server(vec!["429", "pic"]).await;
+        let dir = tempfile::TempDir::new().unwrap();
+        let state = crate::start(dir.path()).await.unwrap();
+        let url = format!("http://{at}/pic.png");
+        let started = std::time::Instant::now();
+        let bytes = fetch_gated(&state, &url, true).await.unwrap();
+        assert_eq!(sniff(&bytes), "image/png");
+        // The second ask came a second after the first.
+        assert!(started.elapsed() >= Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn a_second_429_stands_for_the_ask() {
+        let at = fetch_server(vec!["429"]).await;
+        let dir = tempfile::TempDir::new().unwrap();
+        let state = crate::start(dir.path()).await.unwrap();
+        let url = format!("http://{at}/pic.png");
+        let err = fetch_gated(&state, &url, true).await.unwrap_err();
+        assert!(
+            matches!(err, AppError::Outside { status: 429, .. }),
+            "{err:?}"
+        );
+        // The ask reads it as too busy to tell, not as a clear no.
+        assert_eq!(outcome(&err), Probe::Busy);
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_is_no_picture_is_a_clear_no() {
+        let at = fetch_server(vec!["text"]).await;
+        let dir = tempfile::TempDir::new().unwrap();
+        let state = crate::start(dir.path()).await.unwrap();
+        let url = format!("http://{at}/pic.png");
+        let err = fetch_gated(&state, &url, false).await.unwrap_err();
+        assert!(matches!(err, AppError::NoPicture), "{err:?}");
+        assert_eq!(outcome(&err), Probe::No);
+    }
+
+    #[tokio::test]
+    async fn no_more_than_the_cap_of_pictures_go_to_google_at_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // A small local server that holds every ask a moment and counts how many stand at once.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let standing = std::sync::Arc::new(AtomicUsize::new(0));
+        let most = std::sync::Arc::new(AtomicUsize::new(0));
+        tokio::spawn({
+            let (standing, most) = (
+                std::sync::Arc::clone(&standing),
+                std::sync::Arc::clone(&most),
+            );
+            async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let (standing, most) = (
+                        std::sync::Arc::clone(&standing),
+                        std::sync::Arc::clone(&most),
+                    );
+                    tokio::spawn(async move {
+                        let mut buf = [0; 1024];
+                        let _ = stream.read(&mut buf).await;
+                        let now = standing.fetch_add(1, Ordering::Relaxed) + 1;
+                        most.fetch_max(now, Ordering::Relaxed);
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            png.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes()).await;
+                        let _ = stream.write_all(&png).await;
+                        standing.fetch_sub(1, Ordering::Relaxed);
+                    });
+                }
+            }
+        });
+        let dir = tempfile::TempDir::new().unwrap();
+        let state = crate::start(dir.path()).await.unwrap();
+        let url = format!("http://{at}/pic.png");
+        let mut asks = Vec::new();
+        for _ in 0..(GOOGLE_PAR + 4) {
+            let state = state.clone();
+            let url = url.clone();
+            asks.push(tokio::spawn(async move {
+                fetch_gated(&state, &url, true).await
+            }));
+        }
+        for ask in asks {
+            ask.await.unwrap().unwrap();
+        }
+        assert!(
+            most.load(Ordering::Relaxed) <= GOOGLE_PAR,
+            "more than the cap of {GOOGLE_PAR} went at once"
+        );
     }
 }

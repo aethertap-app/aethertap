@@ -19,7 +19,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { api, errorText, queryClient, type Sheet } from '@/lib/api'
 import { unsearched } from '@/lib/art-pick'
-import { canExport, saveSheet } from '@/lib/exporting'
+import { canExport } from '@/lib/exporting'
 import {
   PRINT_QUEUE,
   cancelQueue,
@@ -32,6 +32,7 @@ import {
   RESOLUTIONS,
   markPrinted,
   missingArt,
+  saveSheet,
   settleCounts,
   unfoundCards,
   unmarkPrinted,

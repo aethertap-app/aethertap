@@ -1,9 +1,12 @@
 //! Decks: their cards on boards, and the lines an import could not match.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Json;
 use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -13,11 +16,132 @@ use crate::decklist::{self, Board, Line};
 use crate::error::{AppError, AppResult, checked_name};
 use crate::scryfall::{self, CardView};
 use crate::settings::{self, Setting};
-use crate::time::now;
+use crate::time::{DAY, now};
 
 pub(crate) const NAME_MAX: usize = 120;
 /// Lines one import may hold; a Commander deck with its maybeboard and tokens is far below it.
 pub(crate) const IMPORT_MAX_LINES: usize = 1000;
+/// The most different cards a deck holds, counted over all boards with the same card on two
+/// boards once. A deck past it stays and may gain copies of cards it has, but no other card.
+pub(crate) const CARDS_MAX: usize = 1000;
+
+/// A number as the refusals write it: 1,050.
+fn with_commas(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The refusal when a deck would hold past the limit of different cards, with the real numbers.
+fn over_limit(total: usize) -> AppError {
+    AppError::bad(format!(
+        "This deck would hold {} different cards, {} too many",
+        with_commas(total),
+        with_commas(total.saturating_sub(CARDS_MAX))
+    ))
+}
+
+/// The card's identity in a deck: for a token its Scryfall id, for any other card its oracle id,
+/// or its Scryfall id when it has none. The same card is the same identity however it is printed,
+/// so the copies of one card on one board join. For cards not kept yet; a kept card's is the column
+/// `cards.ident`, by the same rule.
+fn card_identity(card: &Value) -> String {
+    if scryfall::is_token(card) {
+        scryfall::id_of(card).unwrap_or_default().to_owned()
+    } else {
+        scryfall::oracle_id(card)
+            .unwrap_or_else(|| scryfall::id_of(card).unwrap_or_default())
+            .to_owned()
+    }
+}
+
+/// Whether tokens are added by themselves after an import, from the owner's setting.
+pub(crate) async fn auto_tokens(state: &AppState) -> AppResult<bool> {
+    Ok(settings::load(&state.db)
+        .await?
+        .get(Setting::AutoTokens.key())
+        .and_then(Value::as_bool)
+        .unwrap_or(true))
+}
+
+/// The identities of the cards the deck already holds, one per different card.
+async fn deck_identities(state: &AppState, id: i64) -> AppResult<HashSet<String>> {
+    let rows = sqlx::query!(
+        r#"SELECT c.ident AS "identity!: String"
+           FROM deck_cards dc JOIN cards c ON c.scryfall_id = dc.scryfall_id
+           WHERE dc.deck_id = ?"#,
+        id
+    )
+    .fetch_all(&state.db)
+    .await?;
+    Ok(rows.into_iter().map(|r| r.identity).collect())
+}
+
+/// The refusal when adding cards of these identities to a deck holding `existing` would take it
+/// past the limit. A deck already past the limit may still gain copies of cards it has, so only an
+/// identity it does not have yet counts against it.
+fn check_card_limit(
+    existing: &HashSet<String>,
+    identities: impl Iterator<Item = String>,
+) -> AppResult<()> {
+    let mut total = existing.clone();
+    let mut gained = 0;
+    for ident in identities {
+        if total.insert(ident) {
+            gained += 1;
+        }
+    }
+    if gained > 0 && total.len() > CARDS_MAX {
+        return Err(over_limit(total.len()));
+    }
+    Ok(())
+}
+
+/// The decks a refresh is running for, kept with the app state so a second request for a deck
+/// being refreshed answers at once. In memory only, and lost on restart; a refresh runs once per
+/// deck, so a restart mid refresh loses nothing that is not asked for again.
+#[derive(Clone, Default)]
+pub struct Refreshing {
+    decks: Arc<Mutex<HashSet<i64>>>,
+}
+
+/// Holds a deck claimed for a refresh; the deck is given back when the guard is dropped, even if
+/// the work panics, so a deck is never left claimed until the server restarts.
+pub struct RefreshGuard {
+    decks: Arc<Mutex<HashSet<i64>>>,
+    id: i64,
+}
+
+impl Drop for RefreshGuard {
+    fn drop(&mut self) {
+        self.decks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
+    }
+}
+
+impl Refreshing {
+    /// Claims the deck for a refresh and answers the guard that gives it back; none when a refresh
+    /// already runs for it.
+    pub fn claim(&self, id: i64) -> Option<RefreshGuard> {
+        let mut decks = self.decks.lock().unwrap_or_else(PoisonError::into_inner);
+        if decks.insert(id) {
+            Some(RefreshGuard {
+                decks: self.decks.clone(),
+                id,
+            })
+        } else {
+            None
+        }
+    }
+}
 
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct DeckSummary {
@@ -195,6 +319,9 @@ fn check_cover_picture(picture: &str) -> AppResult<()> {
             Some((i, q)) if !q.contains('?') => (i, q),
             _ => return Err(cover_refused()),
         };
+        // The picture's ending `.jpg` may be on the address or off; both are the same picture,
+        // and the decks and phones hold the one without it.
+        let id = id.strip_suffix(".jpg").unwrap_or(id);
         if id.is_empty()
             || !id
                 .chars()
@@ -262,22 +389,6 @@ fn check_cover(cover: &str) -> AppResult<()> {
     Ok(())
 }
 
-async fn touch(state: &AppState, user_id: i64, id: i64) -> AppResult<()> {
-    let at = now();
-    let done = sqlx::query!(
-        "UPDATE decks SET updated_at = ? WHERE id = ? AND user_id = ?",
-        at,
-        id,
-        user_id
-    )
-    .execute(&state.db)
-    .await?;
-    if done.rows_affected() == 0 {
-        return Err(AppError::NotFound);
-    }
-    Ok(())
-}
-
 /// Whether a board is the commander or the main board: a change that lands on either of these
 /// two boards makes the owner the deck's author.
 fn commander_or_main(board: &str) -> bool {
@@ -297,8 +408,8 @@ async fn card_state(state: &AppState, card_id: i64, id: i64) -> AppResult<Option
 }
 
 /// Whether a card change makes the owner the deck's author: a count or board change that lands
-/// on the commander or main board, on the way in or on the way out. A change of printing,
-/// or one that leaves the two boards alone or changes nothing there changes the author not.
+/// on the commander or main board, on the way in or on the way out. One that leaves the two
+/// boards alone or changes nothing there changes the author not.
 fn author_moves_to_owner(current: Option<&(String, i64)>, change: &CardChange) -> bool {
     let Some((board, quantity)) = current else {
         return false;
@@ -312,8 +423,30 @@ fn author_moves_to_owner(current: Option<&(String, i64)>, change: &CardChange) -
         })
 }
 
-/// Moves a deck card onto a board: onto a board that already holds the same printing the two
-/// merge, the way a printing change does.
+/// The deck changed now, which moves it to the top of its owner's list. A deck deleted meanwhile
+/// answers not found.
+async fn moved(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, id: i64) -> AppResult<()> {
+    let at = now();
+    let done = sqlx::query!("UPDATE decks SET updated_at = ? WHERE id = ?", at, id)
+        .execute(&mut **tx)
+        .await?;
+    if done.rows_affected() == 0 {
+        return Err(AppError::NotFound);
+    }
+    Ok(())
+}
+
+/// The owner is the deck's author from here on, whatever it was imported from.
+async fn author_is_owner(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, id: i64) -> AppResult<()> {
+    sqlx::query!("UPDATE decks SET author = NULL WHERE id = ?", id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Moves a deck card onto a board: onto a board that already holds the same card the two merge,
+/// the way a copy does. The same card is the same `scryfall_id`, or the same `oracle_id` when
+/// neither card is a token, so two printings of one card on the board are one card.
 async fn move_to_board(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     row: i64,
@@ -321,9 +454,12 @@ async fn move_to_board(
     key: &str,
 ) -> AppResult<()> {
     let existing = sqlx::query!(
-        r#"SELECT other.id AS "id!" FROM deck_cards me JOIN deck_cards other
-           ON other.deck_id = me.deck_id AND other.scryfall_id = me.scryfall_id AND other.board = ? AND other.id <> me.id
-           WHERE me.id = ? AND me.deck_id = ?"#,
+        r#"SELECT other.id AS "id!"
+           FROM deck_cards me JOIN cards cm ON cm.scryfall_id = me.scryfall_id
+           JOIN deck_cards other ON other.deck_id = me.deck_id AND other.board = ? AND other.id <> me.id
+           JOIN cards co ON co.scryfall_id = other.scryfall_id
+           WHERE me.id = ? AND me.deck_id = ?
+             AND cm.ident = co.ident"#,
         key,
         row,
         id
@@ -520,12 +656,9 @@ impl OtherDeck {
     }
 }
 
-#[utoipa::path(get, path = "/api/decks", responses((status = OK, body = [DeckSummary])))]
-pub async fn list(
-    State(state): State<AppState>,
-    axum::Extension(session): axum::Extension<Session>,
-) -> AppResult<Json<Vec<DeckSummary>>> {
-    let rows = sqlx::query_as!(
+/// The decks of one user, or of everyone else: by username ignoring case, the newest change first.
+async fn list_rows(db: &sqlx::SqlitePool, user_id: i64, mine: bool) -> AppResult<Vec<ListRow>> {
+    Ok(sqlx::query_as!(
         ListRow,
         r#"SELECT d.id AS "id!", d.user_id AS "user_id!", u.username AS username,
                   d.name, COALESCE(d.author, u.username) AS author, d.format, d.updated_at,
@@ -535,11 +668,21 @@ pub async fn list(
                    ORDER BY dc.board = 'main', dc.position LIMIT 1) AS cover,
                    d.cover AS deck_cover
            FROM decks d JOIN users u ON u.id = d.user_id
-           WHERE d.user_id = ? ORDER BY d.updated_at DESC"#,
-        session.user_id
+           WHERE (d.user_id = ?) = ?
+           ORDER BY u.username COLLATE NOCASE, d.updated_at DESC"#,
+        user_id,
+        mine
     )
-    .fetch_all(&state.db)
-    .await?;
+    .fetch_all(db)
+    .await?)
+}
+
+#[utoipa::path(get, path = "/api/decks", responses((status = OK, body = [DeckSummary])))]
+pub async fn list(
+    State(state): State<AppState>,
+    axum::Extension(session): axum::Extension<Session>,
+) -> AppResult<Json<Vec<DeckSummary>>> {
+    let rows = list_rows(&state.db, session.user_id, true).await?;
     // One query holds the tags of every deck of this user, each one's sorted ignoring case.
     let tags = sqlx::query!(
         r#"SELECT dt.deck_id AS "deck_id!", dt.tag AS "tag!"
@@ -572,22 +715,7 @@ pub async fn others_list(
     State(state): State<AppState>,
     axum::Extension(session): axum::Extension<Session>,
 ) -> AppResult<Json<Vec<OtherDeck>>> {
-    let rows = sqlx::query_as!(
-        ListRow,
-        r#"SELECT d.id AS "id!", d.user_id AS "user_id!", u.username AS username,
-                  d.name, COALESCE(d.author, u.username) AS author, d.format, d.updated_at,
-                  COALESCE((SELECT SUM(quantity) FROM deck_cards WHERE deck_id = d.id AND board IN ('commander', 'main', 'side')), 0) AS "cards!",
-                  (SELECT c.data FROM deck_cards dc JOIN cards c ON c.scryfall_id = dc.scryfall_id
-                   WHERE dc.deck_id = d.id AND dc.board IN ('commander', 'main')
-                   ORDER BY dc.board = 'main', dc.position LIMIT 1) AS cover,
-                   d.cover AS deck_cover
-           FROM decks d JOIN users u ON u.id = d.user_id
-           WHERE d.user_id <> ?
-           ORDER BY u.username COLLATE NOCASE, d.updated_at DESC"#,
-        session.user_id
-    )
-    .fetch_all(&state.db)
-    .await?;
+    let rows = list_rows(&state.db, session.user_id, false).await?;
     Ok(Json(rows.iter().map(OtherDeck::from_row).collect()))
 }
 
@@ -751,18 +879,7 @@ pub async fn update(
     // Only name and format move the deck in the owner's list; tags and the chosen art leave it
     // be.
     if touched {
-        let at = now();
-        let done = sqlx::query!(
-            "UPDATE decks SET updated_at = ? WHERE id = ? AND user_id = ?",
-            at,
-            id,
-            session.user_id
-        )
-        .execute(&mut *tx)
-        .await?;
-        if done.rows_affected() == 0 {
-            return Err(AppError::NotFound);
-        }
+        moved(&mut tx, id).await?;
     }
     tx.commit().await?;
     Ok(Json(load(&state, session.user_id, id).await?))
@@ -807,6 +924,17 @@ pub struct Import {
     text: String,
 }
 
+/// A pasted list read line by line, held to the limit of lines at once.
+fn parse_pasted(text: &str) -> AppResult<decklist::Parsed> {
+    let parsed = decklist::parse(text);
+    if parsed.lines.len() + parsed.unreadable.len() > IMPORT_MAX_LINES {
+        return Err(AppError::bad(format!(
+            "At most {IMPORT_MAX_LINES} lines at once"
+        )));
+    }
+    Ok(parsed)
+}
+
 /// Adds a pasted list to the deck. A card already on the same board gains the copies; every line
 /// that cannot be read or matched is kept with its reason.
 #[utoipa::path(post, path = "/api/decks/{id}/import", params(("id" = i64, Path)), request_body = Import, responses((status = OK, body = Deck)))]
@@ -816,53 +944,59 @@ pub async fn import(
     Path(id): Path<i64>,
     Json(body): Json<Import>,
 ) -> AppResult<Json<Deck>> {
-    touch(&state, session.user_id, id).await?;
-    let parsed = decklist::parse(&body.text);
-    if parsed.lines.len() + parsed.unreadable.len() > IMPORT_MAX_LINES {
-        return Err(AppError::bad(format!(
-            "At most {IMPORT_MAX_LINES} lines at once"
-        )));
-    }
-    let resolved = scryfall::resolve(&state.outside, &parsed.lines).await?;
-    let auto_tokens = settings::load(&state.db)
-        .await?
-        .get(Setting::AutoTokens.key())
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let mut makers = Vec::new();
-    let mut matched = Vec::new();
+    // Another's deck, or one that does not exist, answers not found before a single line is read.
+    owned(&state, session.user_id, id).await?;
+    let parsed = parse_pasted(&body.text)?;
+    let resolved = scryfall::resolve(&state.outside, &parsed.lines, scryfall::By::Name).await?;
+    let auto = auto_tokens(&state).await?;
     let mut misses: Vec<(String, String)> = parsed
         .unreadable
         .into_iter()
         .map(|u| (u.text, u.reason))
         .collect();
-    for (line, outcome) in parsed.lines.iter().zip(resolved) {
+    // Work out each line's board and each card's identity without writing anything, so the deck's
+    // limit on different cards can be checked before a single card is kept.
+    let mut picked: Vec<(&Line, Board, &Value)> = Vec::new();
+    let mut identities: Vec<String> = Vec::new();
+    let mut makers: Vec<Value> = Vec::new();
+    for (line, outcome) in parsed.lines.iter().zip(&resolved) {
         match outcome {
             Ok(card) => {
                 // A token belongs on the Tokens board however it was named.
-                let board = if scryfall::is_token(&card) {
+                let board = if scryfall::is_token(card) {
                     Board::Tokens
                 } else {
                     line.board
                 };
-                matched.push((line, board, scryfall::keep(&state.db, &card).await?));
-                if auto_tokens && board != Board::Tokens && board != Board::Maybe {
-                    makers.push(card);
+                picked.push((line, board, card));
+                identities.push(card_identity(card));
+                if auto && board != Board::Tokens && board != Board::Maybe {
+                    makers.push(card.clone());
                 }
             }
-            Err(reason) => misses.push((line.text.clone(), reason)),
+            Err(reason) => misses.push((line.text.clone(), reason.clone())),
         }
     }
+    // The limit on different cards: refused whole, before anything is written.
+    let existing = deck_identities(&state, id).await?;
+    check_card_limit(&existing, identities.into_iter())?;
     let mut tx = crate::db::begin(&state.db).await?;
+    let mut matched = Vec::with_capacity(picked.len());
+    // The cards are kept inside the deck's transaction, saved together with its lines in one group
+    // of writes rather than a disk wait per card.
+    for (line, board, card) in picked {
+        matched.push((line, board, scryfall::keep(&mut *tx, card).await?));
+    }
     // A card added to the commander or main board makes the owner the deck's author.
     if matched
         .iter()
         .any(|(_, board, _)| matches!(board, Board::Commander | Board::Main))
     {
-        sqlx::query!("UPDATE decks SET author = NULL WHERE id = ?", id)
-            .execute(&mut *tx)
-            .await?;
+        author_is_owner(&mut tx, id).await?;
     }
+    // The time of change is written in the same step as the cards, so a refused import does not
+    // move the deck to the top of the list.
+    moved(&mut tx, id).await?;
     add_lines(&mut tx, id, matched, misses).await?;
     tx.commit().await?;
     // The cards are saved; failing to add tokens now must not fail the request, a retry would
@@ -871,6 +1005,62 @@ pub async fn import(
         tracing::warn!("deck {id}: tokens after import: {e}");
     }
     Ok(Json(load(&state, session.user_id, id).await?))
+}
+
+/// Makes a deck of `user_id` from these cards: checks the limit on different cards, keeps them,
+/// writes the deck and its cards in one transaction, and answers the deck. `author` is the deck's
+/// author as held, nothing for the owner. The tokens the cards make are added afterwards the way a
+/// pasted list adds them, and only when the user's automatic tokens setting is on; a token failure
+/// after the deck is saved does not lose the deck. Shared by the share import and the precons.
+pub(crate) async fn make_deck(
+    state: &AppState,
+    user_id: i64,
+    name: String,
+    format: Option<String>,
+    author: Option<String>,
+    cards: Vec<(Line, Board, Value)>,
+    misses: Vec<(String, String)>,
+) -> AppResult<Deck> {
+    // A new deck holds nothing yet, so the limit is the cards themselves; refused whole before
+    // anything is written.
+    check_card_limit(
+        &HashSet::new(),
+        cards.iter().map(|(_, _, c)| card_identity(c)),
+    )?;
+    let auto = auto_tokens(state).await?;
+    let mut tx = crate::db::begin(&state.db).await?;
+    let mut makers = Vec::new();
+    let mut matched = Vec::with_capacity(cards.len());
+    // The cards are kept inside the deck's transaction, so the deck and its cards are one group of
+    // writes saved together rather than a disk wait per card.
+    for (line, board, card) in &cards {
+        matched.push((line, *board, scryfall::keep(&mut *tx, card).await?));
+        if auto {
+            makers.push(card.clone());
+        }
+    }
+    let at = now();
+    // A deck made from a share code or a precon names printings, so it remembers its pictures and
+    // is marked for the refresh that brings them to the default.
+    let id = sqlx::query_scalar!(
+        r#"INSERT INTO decks (name, format, user_id, author, created_at, updated_at, old_pictures) VALUES (?, ?, ?, ?, ?, ?, 1) RETURNING id AS "id!""#,
+        name,
+        format,
+        user_id,
+        author,
+        at,
+        at
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    add_lines(&mut tx, id, matched, misses).await?;
+    tx.commit().await?;
+    // The cards are saved; failing to add tokens now must not fail the request, a retry would
+    // double their quantities. The deck's Tokens button is the way to fetch them again.
+    if let Err(e) = add_tokens(state, id, &makers).await {
+        tracing::warn!("deck {id}: tokens after import: {e}");
+    }
+    load(state, user_id, id).await
 }
 
 /// One card of a pasted list that counts: its copies, the board it was pasted under and the card.
@@ -948,16 +1138,11 @@ pub async fn compare(
     Path(id): Path<i64>,
     Json(body): Json<Import>,
 ) -> AppResult<Json<Comparison>> {
-    // load reads the deck only for its owner and changes nothing; another's id answers not found,
-    // before a single line is looked up.
-    load(&state, session.user_id, id).await?;
-    let parsed = decklist::parse(&body.text);
-    if parsed.lines.len() + parsed.unreadable.len() > IMPORT_MAX_LINES {
-        return Err(AppError::bad(format!(
-            "At most {IMPORT_MAX_LINES} lines at once"
-        )));
-    }
-    let resolved = scryfall::resolve(&state.outside, &parsed.lines).await?;
+    // owned asks only whether the deck is the session user's, and another's id answers not found
+    // before a single line is looked up; the deck's cards are not read for this.
+    owned(&state, session.user_id, id).await?;
+    let parsed = parse_pasted(&body.text)?;
+    let resolved = scryfall::resolve(&state.outside, &parsed.lines, scryfall::By::Name).await?;
     Ok(Json(comparison(
         &parsed.lines,
         &resolved,
@@ -965,31 +1150,66 @@ pub async fn compare(
     )))
 }
 
-/// Puts the tokens these cards make on the deck's Tokens board, one of each by name, leaving out
-/// any the deck already has. Shared with the share import, which adds tokens the same way a
-/// pasted list does.
+/// Puts the tokens and emblems these cards make on the deck's Tokens board, each different one
+/// told apart by its oracle id, leaving out any the deck already holds. Shared by the Tokens
+/// button, the share import and the precons, which add tokens the same way a pasted list does.
 pub(crate) async fn add_tokens(state: &AppState, id: i64, makers: &[Value]) -> AppResult<()> {
-    let mut have: HashSet<String> = sqlx::query_scalar!(
-        "SELECT c.name FROM deck_cards dc JOIN cards c ON c.scryfall_id = dc.scryfall_id
-         WHERE dc.deck_id = ? AND dc.board = 'tokens'",
+    // The tokens and emblems the deck already holds on the Tokens board, told apart by oracle id.
+    let have: HashSet<String> = sqlx::query_scalar!(
+        r#"SELECT COALESCE(c.oracle_id, c.scryfall_id) AS "have!: String"
+           FROM deck_cards dc JOIN cards c ON c.scryfall_id = dc.scryfall_id
+           WHERE dc.deck_id = ? AND dc.board = 'tokens'"#,
         id
     )
     .fetch_all(&state.db)
     .await?
     .into_iter()
     .collect();
-    let ids: Vec<String> = makers
-        .iter()
-        .flat_map(scryfall::token_parts)
-        .filter(|(_, name)| have.insert(name.clone()))
-        .map(|(token_id, _)| token_id)
-        .collect();
-    if ids.is_empty() {
+    // Every different printing the makers link, in the order the makers come.
+    let mut part_ids: Vec<String> = Vec::new();
+    let mut part_seen: HashSet<String> = HashSet::new();
+    for maker in makers {
+        for (part_id, _name) in scryfall::made_parts(maker) {
+            if part_seen.insert(part_id.clone()) {
+                part_ids.push(part_id);
+            }
+        }
+    }
+    if part_ids.is_empty() {
         return Ok(());
     }
-    let tokens = scryfall::by_ids(&state.outside, &ids).await?;
-    let mut kept = Vec::with_capacity(tokens.len());
-    for t in &tokens {
+    let tokens = scryfall::by_ids(&state.outside, &part_ids, false).await?;
+    let by_id: HashMap<&str, &Value> = tokens
+        .iter()
+        .filter_map(|t| scryfall::id_of(t).map(|id| (id, t)))
+        .collect();
+    // The ones to add: not already on the board, and each oracle id once, the first printing each
+    // links in the order the makers come. Two printings of one token are one; two different tokens
+    // with one name are two.
+    let mut wanted: Vec<&Value> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for maker in makers {
+        for (part_id, _name) in scryfall::made_parts(maker) {
+            let Some(card) = by_id.get(part_id.as_str()) else {
+                continue;
+            };
+            let key = scryfall::oracle_id(card)
+                .unwrap_or(part_id.as_str())
+                .to_owned();
+            if have.contains(&key) || !seen.insert(key) {
+                continue;
+            }
+            wanted.push(card);
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    // The limit on different cards: tokens that would take the deck past it are refused whole.
+    let existing = deck_identities(state, id).await?;
+    check_card_limit(&existing, wanted.iter().copied().map(card_identity))?;
+    let mut kept = Vec::with_capacity(wanted.len());
+    for t in &wanted {
         kept.push(scryfall::keep(&state.db, t).await?);
     }
     let mut tx = crate::db::begin(&state.db).await?;
@@ -1004,6 +1224,9 @@ pub(crate) async fn add_tokens(state: &AppState, id: i64, makers: &[Value]) -> A
         .execute(&mut *tx)
         .await?;
     }
+    // The time of change is written in the same step as the tokens, so the deck moves only when
+    // tokens were in fact added.
+    moved(&mut tx, id).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -1015,7 +1238,9 @@ pub async fn tokens(
     axum::Extension(session): axum::Extension<Session>,
     Path(id): Path<i64>,
 ) -> AppResult<Json<Deck>> {
-    touch(&state, session.user_id, id).await?;
+    // Another's deck, or one that does not exist, answers not found; the time of change is written
+    // by add_tokens only when tokens were in fact added, so an empty one leaves the deck be.
+    owned(&state, session.user_id, id).await?;
     let rows = sqlx::query_scalar!(
         "SELECT c.data FROM deck_cards dc JOIN cards c ON c.scryfall_id = dc.scryfall_id
          WHERE dc.deck_id = ? AND dc.board IN ('commander', 'main', 'side')",
@@ -1029,6 +1254,241 @@ pub async fn tokens(
         .collect();
     add_tokens(&state, id, &makers).await?;
     Ok(Json(load(&state, session.user_id, id).await?))
+}
+
+/// Brings a deck up to date: the pictures it still remembers are looked up by name, and the cards
+/// whose data is a week old are asked for again. The page calls it after it has shown the deck;
+/// the owner's alone. It answers the whole deck when something was written, and 204 when there
+/// was nothing to do, and it changes neither the time of change nor the author.
+#[utoipa::path(
+    post,
+    path = "/api/decks/{id}/refresh",
+    params(("id" = i64, Path)),
+    responses((status = OK, body = Deck), (status = NO_CONTENT))
+)]
+pub async fn refresh(
+    State(state): State<AppState>,
+    axum::Extension(session): axum::Extension<Session>,
+    Path(id): Path<i64>,
+) -> AppResult<Response> {
+    // Another's deck, or one that does not exist, answers not found before anything is done.
+    owned(&state, session.user_id, id).await?;
+    // A deck being refreshed: this request answers at once and the one running carries on.
+    let Some(guard) = state.refreshing.claim(id) else {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    };
+    let st = state.clone();
+    let user_id = session.user_id;
+    // The work runs in a task of its own, so a page closed halfway does not stop it; this request
+    // waits for it to answer. The guard rides along in the task, so the deck is given back when
+    // the work finishes, even if the work panics.
+    let work = tokio::spawn(async move {
+        let _guard = guard;
+        refresh_deck(&st, user_id, id).await
+    });
+    match work.await {
+        Ok(out) => out,
+        Err(e) => Err(AppError::Internal(format!(
+            "the refresh of deck {id} did not finish: {e}"
+        ))),
+    }
+}
+
+/// One row of the deck as the refresh's work began: its number, printing, and card read.
+struct RefreshRow {
+    id: i64,
+    scryfall_id: String,
+    name: String,
+    data: Value,
+}
+
+/// The pictures pass: every card that is no token is looked up by its name, and the row takes the
+/// answer when it is the same card; a card not found or another card stays as it is. Answers the
+/// new printing each row may take by its number, as the printing it held and the one it takes, and
+/// the found cards to keep.
+async fn refresh_pictures(
+    state: &AppState,
+    rows: &[RefreshRow],
+) -> AppResult<(HashMap<i64, (String, String)>, Vec<Value>)> {
+    let mut picture_map: HashMap<i64, (String, String)> = HashMap::new();
+    let mut found_cards: Vec<Value> = Vec::new();
+    let mut asked: Vec<(usize, String)> = Vec::new();
+    for (i, r) in rows.iter().enumerate() {
+        if !scryfall::is_token(&r.data) {
+            asked.push((i, r.name.clone()));
+        }
+    }
+    let lines: Vec<Line> = asked
+        .iter()
+        .map(|(_, name)| Line::named(name, Board::Main))
+        .collect();
+    let resolved = scryfall::resolve(&state.outside, &lines, scryfall::By::Name).await?;
+    for ((i, _name), outcome) in asked.iter().zip(&resolved) {
+        let Ok(found) = outcome else { continue };
+        let r = &rows[*i];
+        let Some(found_id) = scryfall::id_of(found) else {
+            continue;
+        };
+        if found_id == r.scryfall_id.as_str() {
+            continue; // The row already holds this printing.
+        }
+        // The same card: the answer's oracle id is the row card's own.
+        let row_oracle = scryfall::oracle_id(&r.data);
+        if row_oracle.is_none() || row_oracle != scryfall::oracle_id(found) {
+            continue;
+        }
+        picture_map.insert(r.id, (r.scryfall_id.clone(), found_id.to_owned()));
+        found_cards.push(found.clone());
+    }
+    Ok((picture_map, found_cards))
+}
+
+/// The writing step of a refresh, inside its transaction. The deck's rows are read again here, as
+/// they are now, since the user may edit between the work's reading and this writing: a row the
+/// user removed is not touched, one moved to another board joins on its new board. Each row that
+/// still holds the card it held gets its new printing; then the rows that are the same card on the
+/// same board join, the smallest id staying with the copies together at most 999.
+async fn refresh_write(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: i64,
+    picture_map: &HashMap<i64, (String, String)>,
+) -> AppResult<()> {
+    let now_rows = sqlx::query!(
+        r#"SELECT dc.id AS "id!", dc.board, dc.scryfall_id AS "scryfall_id!",
+                  c.ident AS "ident!: String"
+           FROM deck_cards dc JOIN cards c ON c.scryfall_id = dc.scryfall_id
+           WHERE dc.deck_id = ? ORDER BY dc.id"#,
+        id
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    // Give each row that still holds the card it held its new printing.
+    for (row_id, (orig, new)) in picture_map {
+        sqlx::query!(
+            "UPDATE deck_cards SET scryfall_id = ? WHERE id = ? AND scryfall_id = ?",
+            new,
+            row_id,
+            orig
+        )
+        .execute(&mut **tx)
+        .await?;
+    }
+    // Join the rows that are now the same card on the same board. The rows are in id order, so
+    // the first of a group is the smallest id and the one that stays.
+    let mut groups: HashMap<(String, String), Vec<i64>> = HashMap::new();
+    for r in &now_rows {
+        groups
+            .entry((r.board.clone(), r.ident.clone()))
+            .or_default()
+            .push(r.id);
+    }
+    for ids in groups.values() {
+        if let Some((survivor, gone)) = ids.split_first() {
+            for &g in gone {
+                sqlx::query!(
+                    r#"UPDATE deck_cards SET quantity = MIN(quantity + (SELECT COALESCE(quantity, 0) FROM deck_cards WHERE id = ?), 999)
+                       WHERE id = ?"#,
+                    g,
+                    survivor
+                )
+                .execute(&mut **tx)
+                .await?;
+                sqlx::query!("DELETE FROM deck_cards WHERE id = ?", g)
+                    .execute(&mut **tx)
+                    .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The refresh's work: the pictures and the old data, every ask made before anything is written,
+/// and the deck answered whole when something was written and 204 when there was nothing to do.
+async fn refresh_deck(state: &AppState, user_id: i64, id: i64) -> AppResult<Response> {
+    // The deck may have gone while the request waited its turn.
+    owned(state, user_id, id).await?;
+    let old_pictures: i64 = sqlx::query_scalar!("SELECT old_pictures FROM decks WHERE id = ?", id)
+        .fetch_one(&state.db)
+        .await?;
+    // The deck's rows as the work began, in id order, each with its card read.
+    let rows: Vec<RefreshRow> = sqlx::query!(
+        r#"SELECT dc.id AS "id!", dc.scryfall_id AS "scryfall_id!", c.name AS "name!", c.data AS "data!"
+           FROM deck_cards dc JOIN cards c ON c.scryfall_id = dc.scryfall_id
+           WHERE dc.deck_id = ? ORDER BY dc.id"#,
+        id
+    )
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .map(|r| {
+        Ok(RefreshRow {
+            id: r.id,
+            scryfall_id: r.scryfall_id,
+            name: r.name,
+            data: serde_json::from_str(&r.data).map_err(|e| AppError::Internal(e.to_string()))?,
+        })
+    })
+    .collect::<AppResult<Vec<_>>>()?;
+
+    let mut picture_map: HashMap<i64, (String, String)> = HashMap::new();
+    let mut found_cards: Vec<Value> = Vec::new();
+    if old_pictures == 1 {
+        (picture_map, found_cards) = refresh_pictures(state, &rows).await?;
+    }
+
+    // The prices: every card whose data is a week old is asked for again by its id, however old
+    // the kept answer is, for the outside store's answers live a week too.
+    let cutoff = now() - 7 * DAY;
+    let aged: Vec<String> = sqlx::query_scalar!(
+        r#"SELECT DISTINCT dc.scryfall_id
+           FROM deck_cards dc JOIN cards c ON c.scryfall_id = dc.scryfall_id
+           WHERE dc.deck_id = ? AND c.fetched_at < ?"#,
+        id,
+        cutoff
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let refreshed: Vec<Value> = if aged.is_empty() {
+        Vec::new()
+    } else {
+        scryfall::by_ids(&state.outside, &aged, true).await?
+    };
+
+    // Every ask is answered; now the deck is written. The printings the pictures took and the
+    // cards asked for again are kept, the way every kept card is kept.
+    for card in found_cards.iter().chain(refreshed.iter()) {
+        scryfall::keep(&state.db, card).await?;
+    }
+    let written = old_pictures == 1 || !aged.is_empty();
+    let mut tx = crate::db::begin(&state.db).await?;
+    refresh_write(&mut tx, id, &picture_map).await?;
+
+    // An id Scryfall no longer answers gets the time it was asked, so it is not asked at every
+    // opening.
+    let answered: HashSet<&str> = refreshed.iter().filter_map(scryfall::id_of).collect();
+    let at = now();
+    for sid in &aged {
+        if !answered.contains(sid.as_str()) {
+            sqlx::query!(
+                "UPDATE cards SET fetched_at = ? WHERE scryfall_id = ?",
+                at,
+                sid
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    if old_pictures == 1 {
+        sqlx::query!("UPDATE decks SET old_pictures = 0 WHERE id = ?", id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    if written {
+        Ok(Json(load(state, user_id, id).await?).into_response())
+    } else {
+        Ok(StatusCode::NO_CONTENT.into_response())
+    }
 }
 
 /// A token or an emblem the deck's cards make, as Scryfall links it.
@@ -1100,7 +1560,7 @@ pub async fn needed_tokens(
         .cloned()
         .collect();
     if !missing.is_empty() {
-        for card in &scryfall::by_ids(&state.outside, &missing).await? {
+        for card in &scryfall::by_ids(&state.outside, &missing, false).await? {
             let id = scryfall::keep(&state.db, card).await?;
             resolved.insert(id, card.clone());
         }
@@ -1121,10 +1581,7 @@ pub async fn needed_tokens(
             let Some(data) = resolved.get(&part) else {
                 continue;
             };
-            let key = data
-                .get("oracle_id")
-                .or_else(|| data.pointer("/card_faces/0/oracle_id"))
-                .and_then(Value::as_str)
+            let key = scryfall::oracle_id(data)
                 .unwrap_or(part.as_str())
                 .to_owned();
             if !first_of.contains_key(&key) {
@@ -1154,12 +1611,12 @@ pub async fn needed_tokens(
 pub struct CardChange {
     quantity: Option<i64>,
     board: Option<Board>,
-    /// Another printing of the same card, by its Scryfall id.
-    printing: Option<String>,
 }
 
 /// Puts resolved lines in a deck, each a printing on a board, and keeps the lines that matched
-/// nothing as misses. A printing already on the board gains its copies.
+/// nothing as misses. A card already on the board gains its copies: the same card is the same
+/// `scryfall_id`, or the same `oracle_id` when neither card is a token, so the copies of one card
+/// on one board join however it is printed.
 pub(crate) async fn add_lines(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     id: i64,
@@ -1169,14 +1626,23 @@ pub(crate) async fn add_lines(
     for (line, board, scryfall_id) in matched {
         let board = board.key();
         let quantity = i64::from(line.quantity);
-        // One row per printing on a board: a row that already holds it gains its copies.
+        // One row per card on a board: a row that already holds the same card gains its copies.
+        // The two cards are the same when their Scryfall ids match, or their oracle ids match and
+        // neither is a token. The oracle id is compared before any JSON is read, so a card's data
+        // is opened only for a row whose oracle id could match it.
         let added = sqlx::query!(
-            "UPDATE deck_cards SET quantity = MIN(quantity + ?, 999)
-             WHERE id = (SELECT MIN(id) FROM deck_cards WHERE deck_id = ? AND board = ? AND scryfall_id = ?)",
+            r#"UPDATE deck_cards SET quantity = MIN(quantity + ?, 999)
+               WHERE id = (SELECT MIN(dc.id)
+                           FROM deck_cards dc
+                           JOIN cards c ON c.scryfall_id = dc.scryfall_id
+                           JOIN cards ci ON ci.scryfall_id = ?
+                           WHERE dc.deck_id = ? AND dc.board = ?
+                             AND (dc.scryfall_id = ci.scryfall_id
+                                  OR (ci.oracle_id = c.oracle_id AND ci.ident = c.ident)))"#,
             quantity,
+            scryfall_id,
             id,
-            board,
-            scryfall_id
+            board
         )
         .execute(&mut **tx)
         .await?;
@@ -1229,39 +1695,6 @@ async fn merge_rows(
     Ok(())
 }
 
-/// The Scryfall printing a deck card may change to: another printing of the same card, kept.
-async fn other_printing(
-    state: &AppState,
-    id: i64,
-    card_id: i64,
-    printing: &str,
-) -> AppResult<String> {
-    let now = sqlx::query_scalar!(
-        "SELECT c.data FROM deck_cards dc JOIN cards c ON c.scryfall_id = dc.scryfall_id
-         WHERE dc.id = ? AND dc.deck_id = ?",
-        card_id,
-        id
-    )
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or(AppError::NotFound)?;
-    let now: Value = serde_json::from_str(&now).map_err(|e| AppError::Internal(e.to_string()))?;
-    let found = scryfall::by_ids(&state.outside, &[printing.to_owned()]).await?;
-    let card = found
-        .into_iter()
-        .next()
-        .ok_or_else(|| AppError::bad("No such printing"))?;
-    let oracle = |v: &Value| {
-        v.get("oracle_id")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    };
-    if oracle(&card).is_none() || oracle(&card) != oracle(&now) {
-        return Err(AppError::bad("That printing is of another card"));
-    }
-    scryfall::keep(&state.db, &card).await
-}
-
 #[utoipa::path(
     patch,
     path = "/api/decks/{id}/cards/{card_id}",
@@ -1275,45 +1708,11 @@ pub async fn update_card(
     Path((id, card_id)): Path<(i64, i64)>,
     Json(change): Json<CardChange>,
 ) -> AppResult<Json<Deck>> {
-    touch(&state, session.user_id, id).await?;
+    // Another's deck, or one that does not exist, answers not found before any change is read.
+    owned(&state, session.user_id, id).await?;
     // The board and quantity the card holds today, before any change lands.
     let current = card_state(&state, card_id, id).await?;
-    // The printing is looked up before the transaction, which holds no outside call.
-    let printing = match &change.printing {
-        Some(p) => Some(other_printing(&state, id, card_id, p.trim()).await?),
-        None => None,
-    };
     let mut tx = crate::db::begin(&state.db).await?;
-    // The row the rest of the change lands on; a printing change that merges this row into
-    // another moves it to the surviving row.
-    let mut row = card_id;
-    if let Some(scryfall_id) = printing {
-        // The deck already holding that printing on this board merges the two rows, the way a
-        // board move does.
-        let existing = sqlx::query!(
-            r#"SELECT other.id AS "id!" FROM deck_cards me JOIN deck_cards other
-               ON other.deck_id = me.deck_id AND other.scryfall_id = ? AND other.board = me.board AND other.id <> me.id
-               WHERE me.id = ? AND me.deck_id = ?"#,
-            scryfall_id,
-            card_id,
-            id
-        )
-        .fetch_optional(&mut *tx)
-        .await?;
-        if let Some(other) = existing {
-            merge_rows(&mut tx, card_id, other.id).await?;
-            row = other.id;
-        } else {
-            sqlx::query!(
-                "UPDATE deck_cards SET scryfall_id = ? WHERE id = ? AND deck_id = ?",
-                scryfall_id,
-                card_id,
-                id
-            )
-            .execute(&mut *tx)
-            .await?;
-        }
-    }
     if let Some(q) = change.quantity {
         if !(1..=999).contains(&q) {
             return Err(AppError::bad("Quantity must be 1 to 999"));
@@ -1321,7 +1720,7 @@ pub async fn update_card(
         let done = sqlx::query!(
             "UPDATE deck_cards SET quantity = ? WHERE id = ? AND deck_id = ?",
             q,
-            row,
+            card_id,
             id
         )
         .execute(&mut *tx)
@@ -1331,15 +1730,16 @@ pub async fn update_card(
         }
     }
     if let Some(board) = change.board {
-        move_to_board(&mut tx, row, id, board.key()).await?;
+        move_to_board(&mut tx, card_id, id, board.key()).await?;
     }
     // A count or board change that lands on the commander or main board makes the owner the
     // deck's author, whatever the code it was imported from held.
     if author_moves_to_owner(current.as_ref(), &change) {
-        sqlx::query!("UPDATE decks SET author = NULL WHERE id = ?", id)
-            .execute(&mut *tx)
-            .await?;
+        author_is_owner(&mut tx, id).await?;
     }
+    // The time of change is written in the same step as the cards, so a refused change does not
+    // move the deck to the top of the list.
+    moved(&mut tx, id).await?;
     tx.commit().await?;
     Ok(Json(load(&state, session.user_id, id).await?))
 }
@@ -1355,7 +1755,9 @@ pub async fn remove_card(
     axum::Extension(session): axum::Extension<Session>,
     Path((id, card_id)): Path<(i64, i64)>,
 ) -> AppResult<Json<Deck>> {
-    touch(&state, session.user_id, id).await?;
+    // Another's deck, or one that does not exist, answers not found before anything is removed.
+    owned(&state, session.user_id, id).await?;
+    let mut tx = crate::db::begin(&state.db).await?;
     // The board the card sits on: removing one from the commander or main board makes the owner
     // the deck's author.
     let board = sqlx::query_scalar!(
@@ -1363,23 +1765,25 @@ pub async fn remove_card(
         card_id,
         id
     )
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?;
     let done = sqlx::query!(
         "DELETE FROM deck_cards WHERE id = ? AND deck_id = ?",
         card_id,
         id
     )
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
     if done.rows_affected() == 0 {
         return Err(AppError::NotFound);
     }
     if board.is_some_and(|b| commander_or_main(&b)) {
-        sqlx::query!("UPDATE decks SET author = NULL WHERE id = ?", id)
-            .execute(&state.db)
-            .await?;
+        author_is_owner(&mut tx, id).await?;
     }
+    // The time of change is written in the same step as the removal, so the deck moves only when
+    // a card was in fact removed.
+    moved(&mut tx, id).await?;
+    tx.commit().await?;
     Ok(Json(load(&state, session.user_id, id).await?))
 }
 
@@ -1394,14 +1798,22 @@ pub async fn dismiss_miss(
     axum::Extension(session): axum::Extension<Session>,
     Path((id, miss_id)): Path<(i64, i64)>,
 ) -> AppResult<Json<Deck>> {
-    touch(&state, session.user_id, id).await?;
-    sqlx::query!(
+    // Another's deck, or one that does not exist, answers not found.
+    owned(&state, session.user_id, id).await?;
+    let mut tx = crate::db::begin(&state.db).await?;
+    let done = sqlx::query!(
         "DELETE FROM deck_misses WHERE id = ? AND deck_id = ?",
         miss_id,
         id
     )
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    // The time of change is written in the same step as the removal, so the deck moves only when
+    // a miss was in fact removed.
+    if done.rows_affected() > 0 {
+        moved(&mut tx, id).await?;
+    }
+    tx.commit().await?;
     Ok(Json(load(&state, session.user_id, id).await?))
 }
 
@@ -1583,6 +1995,119 @@ mod tests {
                 .fetch_one(&state.db)
                 .await
                 .unwrap()
+        );
+    }
+
+    /// The database's `cards.ident` and `card_identity` are one rule told in two languages.
+    #[tokio::test]
+    async fn the_database_and_the_code_agree_on_which_card_a_printing_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::start(dir.path()).await.unwrap();
+        for card in [
+            json!({ "id": "a", "name": "A", "layout": "normal", "type_line": "Artifact", "oracle_id": "o" }),
+            json!({ "id": "b", "name": "B", "layout": "token", "type_line": "Artifact", "oracle_id": "o" }),
+            json!({ "id": "c", "name": "C", "layout": "double_faced_token", "oracle_id": "o" }),
+            json!({ "id": "d", "name": "D", "layout": "normal", "type_line": "Token Creature", "oracle_id": "o" }),
+            json!({ "id": "e", "name": "E", "layout": "emblem", "type_line": "Emblem", "oracle_id": "o" }),
+            json!({ "id": "f", "name": "F", "layout": "reversible_card", "card_faces": [{ "oracle_id": "o" }] }),
+            json!({ "id": "g", "name": "G" }),
+        ] {
+            let id = scryfall::keep(&state.db, &card).await.unwrap();
+            let ident: String = sqlx::query_scalar("SELECT ident FROM cards WHERE scryfall_id = ?")
+                .bind(&id)
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+            assert_eq!(ident, card_identity(&card), "{id}");
+        }
+    }
+
+    /// The refresh writes from the rows as they are when it writes, not as they were when the work
+    /// read them: a row the user removed is left alone, one moved to another board joins on its
+    /// new board, and a copy the user added counts in the join.
+    #[tokio::test]
+    async fn the_refresh_writes_from_the_rows_as_they_are_when_it_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::start(dir.path()).await.unwrap();
+        // Three printings of one card and the printing they refresh to, plus a card of their own.
+        let sol = |name: &str| {
+            json!({ "id": name.to_lowercase().replace(' ', "-"), "name": name,
+                   "layout": "normal", "type_line": "Card", "oracle_id": "oracle-sol" })
+        };
+        let sol_a = scryfall::keep(&state.db, &sol("Sol Ring A")).await.unwrap();
+        let sol_b = scryfall::keep(&state.db, &sol("Sol Ring B")).await.unwrap();
+        let sol_c = scryfall::keep(&state.db, &sol("Sol Ring C")).await.unwrap();
+        let sol_default = scryfall::keep(&state.db, &sol("Sol Ring")).await.unwrap();
+        let pyro = scryfall::keep(
+            &state.db,
+            &json!({ "id": "pyro", "name": "Pyroblast", "layout": "normal",
+                     "type_line": "Sorcery", "oracle_id": "oracle-pyro" }),
+        )
+        .await
+        .unwrap();
+        let deck: i64 = sqlx::query_scalar(
+            "INSERT INTO decks (name, user_id, created_at, updated_at) VALUES ('Deck', 1, 1, 1) RETURNING id",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        let mut row_ids: Vec<i64> = Vec::new();
+        for scryfall_id in [&sol_a, &sol_b, &sol_c, &pyro] {
+            row_ids.push(
+                sqlx::query_scalar(
+                    "INSERT INTO deck_cards (deck_id, board, quantity, scryfall_id, position) VALUES (?, 'main', 1, ?, 0) RETURNING id",
+                )
+                .bind(deck)
+                .bind(scryfall_id)
+                .fetch_one(&state.db)
+                .await
+                .unwrap(),
+            );
+        }
+        let [row1, row2, row3, row4] = <[i64; 4]>::try_from(row_ids).unwrap();
+        // The pictures the work read before: each sol row gets the default printing.
+        let picture_map: HashMap<i64, (String, String)> = [
+            (row1, (sol_a.clone(), sol_default.clone())),
+            (row2, (sol_b.clone(), sol_default.clone())),
+            (row3, (sol_c.clone(), sol_default.clone())),
+        ]
+        .into_iter()
+        .collect();
+        // The user edits while the work reads and before it writes: the pyro row goes, one row
+        // moves to the sideboard, and one copy is added to the third row.
+        sqlx::query("DELETE FROM deck_cards WHERE id = ?")
+            .bind(row4)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE deck_cards SET board = 'side' WHERE id = ?")
+            .bind(row2)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE deck_cards SET quantity = 3 WHERE id = ?")
+            .bind(row3)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        let mut tx = crate::db::begin(&state.db).await.unwrap();
+        refresh_write(&mut tx, deck, &picture_map).await.unwrap();
+        tx.commit().await.unwrap();
+        // Row 1 stays on the main board with row 3's copies joined in; row 2 keeps its own board
+        // and its copies, joined with no one; rows 3 and 4 are gone.
+        let held: Vec<(i64, String, String, i64)> = sqlx::query_as(
+            "SELECT id, board, scryfall_id, quantity FROM deck_cards WHERE deck_id = ? ORDER BY id",
+        )
+        .bind(deck)
+        .fetch_all(&state.db)
+        .await
+        .unwrap();
+        assert_eq!(
+            held,
+            vec![
+                (row1, "main".to_owned(), sol_default.clone(), 4),
+                (row2, "side".to_owned(), sol_default, 1),
+            ]
         );
     }
 

@@ -102,6 +102,37 @@ describe('addPasskey', () => {
 
     await expect(addPasskey('This laptop', 'correct horse')).rejects.toThrow('The browser gave no passkey')
   })
+
+  it("says a key the device already holds in its own words, not the server's reach", async () => {
+    const Key = browserKey()
+    stubFetch({ '/api/auth/passkeys/start': { ceremony: 'c1', options: {} } })
+    vi.stubGlobal('PublicKeyCredential', Key)
+    vi.stubGlobal('navigator', {
+      credentials: {
+        create: async () => {
+          throw new DOMException('The credential already exists', 'InvalidStateError')
+        },
+      },
+    })
+
+    await expect(addPasskey('This laptop', 'correct horse')).rejects.toThrow('This device already has a passkey here')
+  })
+
+  it('leaves the closed prompt as the browser threw it, so the screens ignore it', async () => {
+    const Key = browserKey()
+    stubFetch({ '/api/auth/passkeys/start': { ceremony: 'c1', options: {} } })
+    vi.stubGlobal('PublicKeyCredential', Key)
+    vi.stubGlobal('navigator', {
+      credentials: {
+        create: async () => {
+          throw new DOMException('Closed', 'NotAllowedError')
+        },
+      },
+    })
+
+    const error = await addPasskey('This laptop', 'correct horse').catch((e: unknown) => e)
+    expect(passkeyCancelled(error)).toBe(true)
+  })
 })
 
 describe('signInWithPasskey', () => {

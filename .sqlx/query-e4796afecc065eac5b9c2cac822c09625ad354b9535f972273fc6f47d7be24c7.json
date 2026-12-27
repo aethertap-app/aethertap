@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE feeds SET tried_at = ?, error = ? WHERE id = ? AND url = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "e4796afecc065eac5b9c2cac822c09625ad354b9535f972273fc6f47d7be24c7"
+}

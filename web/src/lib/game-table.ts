@@ -19,6 +19,7 @@ import {
   changeTax,
   counterWord,
   removeCounter,
+  rollHigh,
   saveGame,
   setPool,
   setWatch,
@@ -427,89 +428,34 @@ export function damageSels(seats: readonly Seat[], index: number): Extract<TileS
   )
 }
 
-/** The table grid's padding and gap, in px: `p-1.5` and `gap-1.5`. */
+/** The table grid's padding, in px: `p-1.5`. */
 export const GRID_PAD = 6
-export const GRID_GAP = 6
-
-/** One grid track's size and the run of tracks a cell spans: the CSS grid gives each column and row
- * a share of the space left after the gaps. */
-function trackSizes(count: number, fr: number[] | null, inner: number, gap: number): number[] {
-  const avail = inner - gap * (count - 1)
-  if (fr === null) return Array.from({ length: count }, () => avail / count)
-  const sum = fr.reduce((a, b) => a + b, 0)
-  return fr.map((f) => (avail * f) / sum)
-}
-
-/** A cell's position and size along one axis: the tracks before `start`, then the tracks it spans. */
-function trackRun(tracks: number[], gap: number, start: number, end: number): { pos: number; size: number } {
-  let pos = 0
-  for (let i = 0; i < start; i++) pos += (tracks[i] ?? 0) + gap
-  let size = 0
-  for (let i = start; i < end; i++) size += (tracks[i] ?? 0) + (i > start ? gap : 0)
-  return { pos, size }
-}
-
-/** A grid area's four numbers: row start, column start, row end, column end, the ends exclusive. */
-function parseArea(area: string): [number, number, number, number] {
-  const [rs, cs, re, ce] = area.split(' / ').map(Number)
-  return [rs ?? 1, cs ?? 1, re ?? 1, ce ?? 1]
-}
-
-/** Every seat's cell rectangle in screen space, and the rotation its tile turns, for a layout on a
- * screen of this size: transposed when the screen is wider than tall, as the table draws it. The
- * tile's own size is the cell's, swapped when the rotation is 90 or 270. */
-export function tableCells(
-  screenW: number,
-  screenH: number,
-  layout: { cols: number; rows: number; rowFr: number[]; seats: { area: string; rotate: 0 | 90 | 180 | 270 }[] },
-): { x: number; y: number; w: number; h: number; rotate: 0 | 90 | 180 | 270 }[] {
-  const landscape = screenW > screenH
-  // The drawn layout: transposed for a wide screen, which swaps columns and rows and turns every
-  // tile 90 degrees more.
-  const drawn = landscape
-    ? {
-        cols: layout.rows,
-        rows: layout.cols,
-        seats: layout.seats.map((s) => {
-          const [rs, cs, re, ce] = parseArea(s.area)
-          return {
-            area: `${cs} / ${layout.rows - re + 2} / ${ce} / ${layout.rows - rs + 2}`,
-            rotate: ((s.rotate + 90) % 360) as 0 | 90 | 180 | 270,
-          }
-        }),
-      }
-    : layout
-  // A wide screen sizes its columns by the reversed row shares and its rows equally; a tall one the
-  // other way round.
-  const colTracks = trackSizes(
-    drawn.cols,
-    landscape ? [...layout.rowFr].reverse() : null,
-    screenW - 2 * GRID_PAD,
-    GRID_GAP,
-  )
-  const rowTracks = trackSizes(drawn.rows, landscape ? null : layout.rowFr, screenH - 2 * GRID_PAD, GRID_GAP)
-  return drawn.seats.map((s) => {
-    const [rs, cs, re, ce] = parseArea(s.area)
-    const col = trackRun(colTracks, GRID_GAP, cs - 1, ce - 1)
-    const row = trackRun(rowTracks, GRID_GAP, rs - 1, re - 1)
-    return { x: GRID_PAD + col.pos, y: GRID_PAD + row.pos, w: col.size, h: row.size, rotate: s.rotate }
-  })
-}
 
 /** One tap on a panel: the seat's life by `delta`, stored on the device at once. The game given
  * is never touched; the new one is returned. */
-export function tapLife(username: string, game: Game, seat: number, delta: number): Game {
+export function tapLife(userId: number, game: Game, seat: number, delta: number): Game {
   const next = changeLife(game, seat, delta)
-  saveGame(username, next)
+  saveGame(userId, next)
   return next
 }
 
-/** Restart: every life back to the game's starting life, every counter and every mana colour off
- * the tile, the turn time to 0 and the history empty, and the turn back to 1, stored at once. */
-export function restartGame(username: string, game: Game): Game {
+/** Restart: a true new start. A new high roll decides who begins and the table waits for the play
+ * button, as after New game; no Monarch, no Initiative, turn 1, empty history, every seat's time
+ * at zero and the start at now, as `newGame` does; play sets the start again as `startGame` does.
+ * Seats, decks, format, layout and facing stay. Stored at once. */
+export function restartGame(userId: number, game: Game): Game {
+  const opening = rollHigh(game.seats.length)
   const next: Game = {
     ...game,
+    started_at: Date.now(),
     turn: 1,
+    active: opening.winner,
+    first: opening.winner,
+    opening,
+    playing: false,
+    monarch: null,
+    initiative: null,
+    turn_since: 0,
     history: [],
     seats: game.seats.map((s) => ({
       ...s,
@@ -526,7 +472,7 @@ export function restartGame(username: string, game: Game): Game {
       time_ms: 0,
     })),
   }
-  saveGame(username, next)
+  saveGame(userId, next)
   return next
 }
 

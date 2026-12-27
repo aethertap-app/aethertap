@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { ME, errorText, queryClient } from '@/lib/api'
+import { inApp } from '@/lib/app'
 import { PASSPHRASE_FIELD, restoreBackup, sizeText } from '@/lib/backups'
 import { useSaveSettings } from '@/lib/settings'
 import { cn } from '@/lib/utils'
@@ -126,7 +127,7 @@ export function Setup() {
             </div>
           </form>
         ) : (
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className={cn('grid gap-4', !inApp && 'md:grid-cols-2')}>
             <Way icon={Layers} title="Start fresh" text="An empty Aethertap." leads>
               <Button
                 type="button"
@@ -138,16 +139,19 @@ export function Setup() {
                 <ArrowRight />
               </Button>
             </Way>
-            <Way
-              icon={ArchiveRestore}
-              title="Restore a backup"
-              text="Use this if you need to restore data from a previous server."
-            >
-              <Button type="button" variant="outline" className="min-h-11 w-full" onClick={choose}>
-                <ArchiveRestore />
-                Choose backup
-              </Button>
-            </Way>
+            {/* Backups are on the web alone: the app cannot hand a file to the server as it is. */}
+            {inApp ? null : (
+              <Way
+                icon={ArchiveRestore}
+                title="Restore a backup"
+                text="Use this if you need to restore data from a previous server."
+              >
+                <Button type="button" variant="outline" className="min-h-11 w-full" onClick={choose}>
+                  <ArchiveRestore />
+                  Choose backup
+                </Button>
+              </Way>
+            )}
           </div>
         )}
       </div>

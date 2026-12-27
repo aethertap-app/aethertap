@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE cards SET fetched_at = ? WHERE scryfall_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "cebbe3f794489d8f1fafae335d4d6bfff5a350084ed53cb3aeaaae73249e7a41"
+}

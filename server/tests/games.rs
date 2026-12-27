@@ -3,6 +3,8 @@
 //! is saved from the device, listed to the host and the users who sat in it, and deleted by the
 //! host or an admin.
 
+mod common;
+
 use std::net::SocketAddr;
 
 use aethertap::identity::CSRF_HEADER;
@@ -19,19 +21,19 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-const PASSWORD: &str = "correct horse battery";
-
 struct Instance {
     _dir: TempDir,
     state: AppState,
+    password: String,
 }
 impl Instance {
-    /// A fresh install whose admin account has `PASSWORD`.
+    /// A fresh install whose admin account has a random password.
     async fn new() -> Self {
         let dir = TempDir::new().unwrap();
         let state = aethertap::start(dir.path()).await.unwrap();
+        let password = common::password();
         let hash: PasswordHash = Argon2::default()
-            .hash_password(PASSWORD.as_bytes())
+            .hash_password(password.as_bytes())
             .unwrap();
         sqlx::query("UPDATE users SET password_hash = ?, must_change = ? WHERE id = 1")
             .bind(hash.to_string())
@@ -39,7 +41,11 @@ impl Instance {
             .execute(&state.db)
             .await
             .unwrap();
-        Self { _dir: dir, state }
+        Self {
+            _dir: dir,
+            state,
+            password,
+        }
     }
     fn router(&self) -> Router {
         http::app(self.state.clone())
@@ -49,7 +55,7 @@ impl Instance {
         self.router().oneshot(req).await.unwrap()
     }
     async fn sign_in(&self) -> String {
-        let body = format!(r#"{{"username":"admin","password":"{PASSWORD}"}}"#);
+        let body = format!(r#"{{"username":"admin","password":"{}"}}"#, self.password);
         let res = self
             .send(write(Method::POST, "/api/auth/sign-in", &body))
             .await;
@@ -206,9 +212,7 @@ async fn a_second_user_sees_a_deck_of_the_admin_s_name_and_commander() {
     instance.seed_commander(deck, "card-two").await;
 
     // A second, non-admin user reads the same list; every deck of every user is on it.
-    let gus = instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
+    let gus = instance.member(&admin, "gus", &common::password()).await;
     let res = instance.send(get("/api/games/decks", Some(&gus))).await;
     assert_eq!(res.status(), StatusCode::OK);
     let list: Value = serde_json::from_str(&text(res).await).unwrap();
@@ -220,10 +224,6 @@ async fn a_second_user_sees_a_deck_of_the_admin_s_name_and_commander() {
     assert_eq!(d["deck_id"].as_i64().unwrap(), deck);
     assert_eq!(d["name"], "Partner decks");
     assert_eq!(d["format"], "commander");
-    assert_eq!(
-        d["commander"],
-        "Urza, Lord High Artificer and Lorthos, the Tidemaker"
-    );
     // The commanders sit apart, in board order.
     assert_eq!(
         d["commanders"],
@@ -231,14 +231,13 @@ async fn a_second_user_sees_a_deck_of_the_admin_s_name_and_commander() {
     );
     // The lead commander's Scryfall art, as on deck covers today.
     assert_eq!(d["art"], "/img/scryfall/art_crop/card-one.jpg");
-    // Exactly the eight fields: nothing of the cards, counts or anything else.
+    // Exactly the seven fields: nothing of the cards, counts or anything else.
     let mut keys: Vec<&String> = d.as_object().unwrap().keys().collect();
     keys.sort();
     assert_eq!(
         keys,
         [
             "art",
-            "commander",
             "commanders",
             "deck_id",
             "format",
@@ -260,9 +259,7 @@ async fn decks_come_by_user_then_name_and_a_deck_without_commanders_has_none() {
     let zed = instance.new_deck(&admin, "Zed", None).await;
     instance.seed_commander(able, "card-lead").await;
 
-    let gus = instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
+    let gus = instance.member(&admin, "gus", &common::password()).await;
     instance.new_deck(&gus, "Gus deck", Some("standard")).await;
 
     let res = instance.send(get("/api/games/decks", Some(&gus))).await;
@@ -277,7 +274,7 @@ async fn decks_come_by_user_then_name_and_a_deck_without_commanders_has_none() {
         .map(|d| d["username"].as_str().unwrap())
         .collect();
     assert_eq!(usernames, ["admin", "admin", "gus"]);
-    // Every deck exposes exactly the eight fields, nothing of the cards or counts more.
+    // Every deck exposes exactly the seven fields, nothing of the cards or counts more.
     for d in decks {
         let mut keys: Vec<&String> = d.as_object().unwrap().keys().collect();
         keys.sort();
@@ -285,7 +282,6 @@ async fn decks_come_by_user_then_name_and_a_deck_without_commanders_has_none() {
             keys,
             [
                 "art",
-                "commander",
                 "commanders",
                 "deck_id",
                 "format",
@@ -297,14 +293,12 @@ async fn decks_come_by_user_then_name_and_a_deck_without_commanders_has_none() {
     }
 
     let able = &decks[0];
-    assert_eq!(able["commander"], "Tymna the Weaver");
     assert_eq!(able["commanders"], json!(["Tymna the Weaver"]));
     assert_eq!(able["art"], "/img/scryfall/art_crop/card-lead.jpg");
     assert!(able["format"].is_null());
 
     // Gus's own deck has no commanders and keeps its own format.
     let gus_deck = &decks[2];
-    assert!(gus_deck["commander"].is_null());
     assert_eq!(gus_deck["commanders"], json!([]));
     assert!(gus_deck["art"].is_null());
     assert_eq!(gus_deck["format"], "standard");
@@ -321,7 +315,6 @@ async fn decks_come_by_user_then_name_and_a_deck_without_commanders_has_none() {
         .iter()
         .find(|d| d["deck_id"].as_i64() == Some(zed))
         .expect("Zed is in the owner's list");
-    assert!(zed_row["commander"].is_null());
     assert_eq!(zed_row["commanders"], json!([]));
     assert!(zed_row["art"].is_null());
 }
@@ -747,9 +740,7 @@ async fn sending_the_same_device_id_again_saves_nothing_new() {
 async fn sending_the_same_device_id_again_after_a_discard_leaves_it_discarded() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let gus = instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
+    let gus = instance.member(&admin, "gus", &common::password()).await;
     let gus_id = user_id(&instance, "gus").await;
     let body = game_body(
         &uuid("retry-drop"),
@@ -782,12 +773,8 @@ async fn sending_the_same_device_id_again_after_a_discard_leaves_it_discarded() 
 async fn a_user_sees_the_games_they_accepted_and_not_the_ones_they_did_not() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let gus = instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
-    let liam = instance
-        .member(&admin, "liam", "a third correct horse")
-        .await;
+    let gus = instance.member(&admin, "gus", &common::password()).await;
+    let liam = instance.member(&admin, "liam", &common::password()).await;
     let gus_id = user_id(&instance, "gus").await;
     // The admin hosts a game gus sits in; liam neither hosts nor sits.
     let body = game_body(
@@ -845,9 +832,7 @@ async fn a_user_sees_the_games_they_accepted_and_not_the_ones_they_did_not() {
 async fn a_players_game_waits_for_them_and_counts_once_accepted() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let gus = instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
+    let gus = instance.member(&admin, "gus", &common::password()).await;
     let gus_id = user_id(&instance, "gus").await;
     // The admin hosts a game gus sits in.
     assert_eq!(
@@ -912,9 +897,7 @@ async fn a_players_game_waits_for_them_and_counts_once_accepted() {
 async fn a_discarded_game_never_counts_for_the_one_who_discarded_it() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let gus = instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
+    let gus = instance.member(&admin, "gus", &common::password()).await;
     let gus_id = user_id(&instance, "gus").await;
     assert_eq!(
         post_game(
@@ -978,12 +961,8 @@ async fn a_discarded_game_never_counts_for_the_one_who_discarded_it() {
 async fn two_games_are_answered_in_one_call_and_no_one_else_answers_for_a_player() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let gus = instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
-    let liam = instance
-        .member(&admin, "liam", "a third correct horse")
-        .await;
+    let gus = instance.member(&admin, "gus", &common::password()).await;
+    let liam = instance.member(&admin, "liam", &common::password()).await;
     let gus_id = user_id(&instance, "gus").await;
     // The admin hosts two games gus sits in; liam sits in neither.
     for device in [uuid("two-1"), uuid("two-2")] {
@@ -1041,12 +1020,8 @@ async fn two_games_are_answered_in_one_call_and_no_one_else_answers_for_a_player
 async fn the_host_deletes_their_game_and_others_are_told_it_does_not_exist() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let gus = instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
-    let liam = instance
-        .member(&admin, "liam", "a third correct horse")
-        .await;
+    let gus = instance.member(&admin, "gus", &common::password()).await;
+    let liam = instance.member(&admin, "liam", &common::password()).await;
     let gus_id = user_id(&instance, "gus").await;
     let body = game_body(
         &uuid("game-del"),
@@ -1097,9 +1072,7 @@ async fn the_host_deletes_their_game_and_others_are_told_it_does_not_exist() {
 async fn an_admin_deletes_a_game_they_do_not_host() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let gus = instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
+    let gus = instance.member(&admin, "gus", &common::password()).await;
     let gus_id = user_id(&instance, "gus").await;
     // Gus hosts a game he sits in; the admin neither hosts nor sits.
     let body = game_body(
@@ -1130,9 +1103,7 @@ async fn a_bad_game_is_refused() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
     // Gus only needs to exist; the admin is the one who saves the games here.
-    instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
+    instance.member(&admin, "gus", &common::password()).await;
     let gus_id = user_id(&instance, "gus").await;
     let two = [
         seat(Some(1), false, "admin"),
@@ -1196,9 +1167,7 @@ async fn a_bad_game_is_refused() {
 async fn a_game_naming_something_deleted_is_kept_with_that_id_nothing() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
+    instance.member(&admin, "gus", &common::password()).await;
     let gus_id = user_id(&instance, "gus").await;
     // The admin owns a deck; the deck and gus are both deleted while the game is
     // still being played.
@@ -1275,9 +1244,7 @@ async fn a_game_naming_something_deleted_is_kept_with_that_id_nothing() {
 async fn a_seat_names_any_existing_deck_and_saves_without_one_gone() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let gus = instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
+    let gus = instance.member(&admin, "gus", &common::password()).await;
     let gus_id = user_id(&instance, "gus").await;
     // Gus's deck: any seat may borrow it.
     let borrowed = instance.new_deck(&gus, "Borrowed", None).await;
@@ -1341,9 +1308,7 @@ async fn a_deleted_users_game_seat_keeps_its_name() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
     // Gus only needs to exist; the admin hosts and deletes the game.
-    instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
+    instance.member(&admin, "gus", &common::password()).await;
     let gus_id = user_id(&instance, "gus").await;
     // The admin hosts a game gus sits in.
     let body = game_body(
@@ -1409,9 +1374,7 @@ fn seat_with(
 async fn the_statistics_count_wins_losses_and_draws_and_break_them_down() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let gus = instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
+    let gus = instance.member(&admin, "gus", &common::password()).await;
     let gus_id = user_id(&instance, "gus").await;
     let deck = instance
         .new_deck(&admin, "Stat deck", Some("commander"))
@@ -1547,9 +1510,7 @@ const OCT_31: i64 = 1_761_912_000;
 async fn the_months_and_the_run_count_over_the_games_as_they_ended() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let gus = instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
+    let gus = instance.member(&admin, "gus", &common::password()).await;
     let gus_id = user_id(&instance, "gus").await;
     // Two wins, the last one over the month's turn, then a draw and a loss: the months split at
     // the boundary and the run is the loss, the draw having ended the wins before it.
@@ -1631,9 +1592,7 @@ async fn january_and_february_count_in_their_own_year() {
 async fn a_newest_game_drawn_leaves_no_run() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
+    instance.member(&admin, "gus", &common::password()).await;
     let gus_id = user_id(&instance, "gus").await;
     for (device_id, ended, winner) in [("run-1", OCT_31, Some(0)), ("run-2", OCT_31 + 86_400, None)]
     {
@@ -1659,9 +1618,7 @@ async fn a_newest_game_drawn_leaves_no_run() {
 async fn the_started_figure_counts_the_games_with_a_first_seat_alone() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
+    instance.member(&admin, "gus", &common::password()).await;
     let gus_id = user_id(&instance, "gus").await;
     // The admin starts and wins the first; the second is started by gus and lost; the third was
     // sent without a first seat and is left out of the figure.
@@ -1732,9 +1689,7 @@ async fn the_started_figure_counts_the_games_with_a_first_seat_alone() {
 async fn the_out_by_figure_counts_the_ways_and_the_older_games_as_unknown() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
+    instance.member(&admin, "gus", &common::password()).await;
     let gus_id = user_id(&instance, "gus").await;
     // The admin goes out by poison, by life, by forfeit in a drawn game, and by nothing kept at
     // all (an older game); gus wins each.
@@ -1780,9 +1735,7 @@ async fn the_out_by_figure_counts_the_ways_and_the_older_games_as_unknown() {
 async fn the_head_to_head_figures_count_both_ways_and_the_partners_apart() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
+    instance.member(&admin, "gus", &common::password()).await;
     let gus_id = user_id(&instance, "gus").await;
     // The admin wins against Bren and loses to gus.
     assert_eq!(
@@ -1870,9 +1823,7 @@ fn game_form_at(device_id: &str, format: &str, ended_at: i64, seats: &[Value]) -
 async fn the_rows_carry_the_commanders_art_and_the_decks_newest_format() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
+    instance.member(&admin, "gus", &common::password()).await;
     let gus_id = user_id(&instance, "gus").await;
     let deck = instance
         .new_deck(&admin, "Stat deck", Some("commander"))
@@ -1967,9 +1918,7 @@ async fn the_rows_carry_the_commanders_art_and_the_decks_newest_format() {
 async fn the_averages_round_to_the_whole_minute_and_turn() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
+    instance.member(&admin, "gus", &common::password()).await;
     let gus_id = user_id(&instance, "gus").await;
     // One game of an hour and ten turns, one of ninety minutes and fifteen: the averages are
     // seventy-five minutes and thirteen turns (twelve and a half, rounded up).
@@ -2011,9 +1960,7 @@ async fn the_averages_round_to_the_whole_minute_and_turn() {
 async fn a_decks_record_is_the_owners_alone() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let gus = instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
+    let gus = instance.member(&admin, "gus", &common::password()).await;
     let deck = instance
         .new_deck(&admin, "Recorded", Some("commander"))
         .await;
@@ -2055,9 +2002,7 @@ async fn a_decks_record_is_the_owners_alone() {
 async fn a_decks_record_counts_a_players_seat_once_accepted_and_a_guests_at_once() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let gus = instance
-        .member(&admin, "gus", "another correct horse")
-        .await;
+    let gus = instance.member(&admin, "gus", &common::password()).await;
     let gus_id = user_id(&instance, "gus").await;
     // Gus owns the deck, and a guest seat may name it too.
     let deck = instance.new_deck(&gus, "Awaited", Some("commander")).await;
@@ -2179,6 +2124,44 @@ async fn put_live(instance: &Instance, cookie: &str, device_id: &str, body: &str
         .await
         .status()
 }
+/// Puts a live state with a query string, answering the whole response.
+async fn put_live_at(
+    instance: &Instance,
+    cookie: &str,
+    device_id: &str,
+    query: &str,
+    body: &str,
+) -> axum::response::Response {
+    instance
+        .send(with_cookie(
+            write(
+                Method::PUT,
+                &format!("/api/games/live/{device_id}{query}"),
+                body,
+            ),
+            cookie,
+        ))
+        .await
+}
+/// The moment the kept state of this device is kept under.
+async fn kept_at(instance: &Instance, device_id: &str) -> i64 {
+    sqlx::query_scalar("SELECT updated_at FROM live_games WHERE device_id = ?")
+        .bind(device_id)
+        .fetch_one(&instance.state.db)
+        .await
+        .unwrap()
+}
+/// The kept state as the host's read answers it, with the moment it answers in the state's own
+/// `updated_at` field.
+async fn kept_state(instance: &Instance, cookie: &str, device_id: &str) -> (Value, String) {
+    let res = instance
+        .send(get(&format!("/api/games/live/{device_id}"), Some(cookie)))
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let value: Value = serde_json::from_str(&text(res).await).unwrap();
+    let moment = value["updated_at"].as_i64().unwrap().to_string();
+    (value, moment)
+}
 async fn get_live_status(instance: &Instance, cookie: &str, device_id: &str) -> StatusCode {
     instance
         .send(get(&format!("/api/games/live/{device_id}"), Some(cookie)))
@@ -2205,7 +2188,7 @@ async fn assert_refused(instance: &Instance, cookie: &str, device_id: &str, body
     assert_eq!(
         put_live(instance, cookie, device_id, body).await,
         StatusCode::BAD_REQUEST,
-        "{device_id} should be refused"
+        "the state should be refused"
     );
 }
 /// Ends a live game through the end endpoint, with the winner it asks for.
@@ -2230,13 +2213,13 @@ async fn end_live(
 async fn a_live_game_is_listed_as_a_summary_for_the_host_and_a_seated_user() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let bren = instance.member(&admin, "bren", "bren correct horse").await;
+    let bren = instance.member(&admin, "bren", &common::password()).await;
     let admin_id = user_id(&instance, "admin").await;
     let bren_id = user_id(&instance, "bren").await;
     let body = live_body(&uuid("live-one"), &live_pair(admin_id, bren_id));
     assert_eq!(
         put_live(&instance, &admin, &uuid("live-one"), &body).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     // The host sees it, with is_host, and the summary and its seats but never the full state.
     let res = instance.send(get("/api/games/live", Some(&admin))).await;
@@ -2276,8 +2259,8 @@ async fn a_live_game_is_listed_as_a_summary_for_the_host_and_a_seated_user() {
 async fn a_live_seat_carries_its_users_games_and_wins() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let bren = instance.member(&admin, "bren", "bren correct horse").await;
-    instance.member(&admin, "gus", "gus correct horse").await;
+    let bren = instance.member(&admin, "bren", &common::password()).await;
+    instance.member(&admin, "gus", &common::password()).await;
     let admin_id = user_id(&instance, "admin").await;
     let bren_id = user_id(&instance, "bren").await;
     let gus_id = user_id(&instance, "gus").await;
@@ -2316,7 +2299,7 @@ async fn a_live_seat_carries_its_users_games_and_wins() {
     );
     assert_eq!(
         put_live(&instance, &admin, &uuid("live-rec"), &body).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     let res = instance.send(get("/api/games/live", Some(&admin))).await;
     assert_eq!(res.status(), StatusCode::OK);
@@ -2339,14 +2322,15 @@ async fn a_live_seat_carries_its_users_games_and_wins() {
 async fn a_user_who_does_not_sit_sees_a_live_game_as_a_summary() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let bren = instance.member(&admin, "bren", "bren correct horse").await;
-    instance.member(&admin, "gus", "gus correct horse").await;
+    let bren = instance.member(&admin, "bren", &common::password()).await;
+    let gus_password = common::password();
+    instance.member(&admin, "gus", &gus_password).await;
     let admin_id = user_id(&instance, "admin").await;
     let bren_id = user_id(&instance, "bren").await;
     let body = live_body(&uuid("live-one"), &live_pair(admin_id, bren_id));
     assert_eq!(
         put_live(&instance, &admin, &uuid("live-one"), &body).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     // The host sees it, as ever.
     let res = instance.send(get("/api/games/live", Some(&admin))).await;
@@ -2354,7 +2338,7 @@ async fn a_user_who_does_not_sit_sees_a_live_game_as_a_summary() {
     assert_eq!(list.as_array().unwrap().len(), 1);
     // A user who does not sit sees the game too, with no part in it: not host, not seated, and
     // not able to close it.
-    let gus = instance.sign_in_as("gus", "gus correct horse").await;
+    let gus = instance.sign_in_as("gus", &gus_password).await;
     let res = instance.send(get("/api/games/live", Some(&gus))).await;
     let list: Value = serde_json::from_str(&text(res).await).unwrap();
     let games = list.as_array().unwrap();
@@ -2395,13 +2379,13 @@ async fn a_user_who_does_not_sit_sees_a_live_game_as_a_summary() {
 async fn another_user_cannot_put_read_or_delete_the_hosts_live_game() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let bren = instance.member(&admin, "bren", "bren correct horse").await;
+    let bren = instance.member(&admin, "bren", &common::password()).await;
     let admin_id = user_id(&instance, "admin").await;
     let bren_id = user_id(&instance, "bren").await;
     let body = live_body(&uuid("live-one"), &live_pair(admin_id, bren_id));
     assert_eq!(
         put_live(&instance, &admin, &uuid("live-one"), &body).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     // Bren is seated but not the host: a put, a read of the full state and a delete are all
     // answered as if the game were not his.
@@ -2432,12 +2416,152 @@ async fn another_user_cannot_put_read_or_delete_the_hosts_live_game() {
     let list: Value = serde_json::from_str(&text(res).await).unwrap();
     assert_eq!(list.as_array().unwrap().len(), 1);
 }
+#[tokio::test]
+async fn a_put_with_a_stale_base_is_refused_and_a_current_one_is_taken() {
+    let instance = Instance::new().await;
+    let admin = instance.sign_in().await;
+    instance.member(&admin, "bren", &common::password()).await;
+    let seats = live_pair(
+        user_id(&instance, "admin").await,
+        user_id(&instance, "bren").await,
+    );
+    let dev = uuid("live-base");
+    let body = live_body(&dev, &seats);
+    // A game from an interface that sends neither the moment nor the age is taken, and answers
+    // the moment it is kept under, in its body and in the host's read.
+    let res = put_live_at(&instance, &admin, &dev, "", &body).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let first: Value = serde_json::from_str(&text(res).await).unwrap();
+    let u1 = first["updated_at"].as_i64().unwrap();
+    let (_, moment) = kept_state(&instance, &admin, &dev).await;
+    assert_eq!(moment, u1.to_string());
+    // The same base is taken: the device's copy is the kept one.
+    let mut turned: Value = serde_json::from_str(&body).unwrap();
+    turned["turn"] = json!(2);
+    let res = put_live_at(
+        &instance,
+        &admin,
+        &dev,
+        &format!("?base={u1}"),
+        &turned.to_string(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let second: Value = serde_json::from_str(&text(res).await).unwrap();
+    let u2 = second["updated_at"].as_i64().unwrap();
+    assert!(u2 > u1, "the moment grows");
+    // An old base with a change older than the kept one answers 409, and leaves the kept state.
+    let mut stale: Value = serde_json::from_str(&body).unwrap();
+    stale["turn"] = json!(3);
+    let res = put_live_at(
+        &instance,
+        &admin,
+        &dev,
+        &format!("?base={u1}&age=3600000"),
+        &stale.to_string(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert!(
+        text(res)
+            .await
+            .contains("This game went on on another device")
+    );
+    let (kept, _) = kept_state(&instance, &admin, &dev).await;
+    assert_eq!(kept["turn"], json!(2), "the refused change is not kept");
+    assert_eq!(kept_at(&instance, &dev).await, u2);
+    // An old base with a newer change is taken.
+    let mut newer: Value = serde_json::from_str(&body).unwrap();
+    newer["turn"] = json!(4);
+    let res = put_live_at(
+        &instance,
+        &admin,
+        &dev,
+        &format!("?base={u1}&age=0"),
+        &newer.to_string(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    // The same writer is taken with an old base: one device writes on with its own id.
+    let mut written: Value = serde_json::from_str(&body).unwrap();
+    written["writer"] = json!("device-a");
+    written["turn"] = json!(5);
+    let res = put_live_at(&instance, &admin, &dev, "", &written.to_string()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = put_live_at(
+        &instance,
+        &admin,
+        &dev,
+        &format!("?base={u1}&age=3600000"),
+        &written.to_string(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK, "the same device writes on");
+    let (kept, _) = kept_state(&instance, &admin, &dev).await;
+    assert_eq!(kept["writer"], json!("device-a"));
+}
+#[tokio::test]
+async fn the_hosts_read_writes_the_row_moment_over_the_states_own() {
+    let instance = Instance::new().await;
+    let admin = instance.sign_in().await;
+    instance.member(&admin, "bren", &common::password()).await;
+    let seats = live_pair(
+        user_id(&instance, "admin").await,
+        user_id(&instance, "bren").await,
+    );
+    let dev = uuid("live-moment");
+    // A state that carries an updated_at of its own, a stale one from the device's own clock.
+    let mut body: Value = serde_json::from_str(&live_body(&dev, &seats)).unwrap();
+    body["updated_at"] = json!(1);
+    assert_eq!(
+        put_live(&instance, &admin, &dev, &body.to_string()).await,
+        StatusCode::OK
+    );
+    // The host's read answers the row's moment in the body, written over the state's own: the
+    // Android app drops answer headers, so a header would never reach it.
+    let (kept, moment) = kept_state(&instance, &admin, &dev).await;
+    assert_eq!(moment, kept_at(&instance, &dev).await.to_string());
+    assert_ne!(
+        kept["updated_at"],
+        json!(1),
+        "the device's own moment is written over"
+    );
+}
+#[tokio::test]
+async fn updated_at_grows_also_when_age_is_large_and_base_matches() {
+    let instance = Instance::new().await;
+    let admin = instance.sign_in().await;
+    instance.member(&admin, "bren", &common::password()).await;
+    let seats = live_pair(
+        user_id(&instance, "admin").await,
+        user_id(&instance, "bren").await,
+    );
+    let dev = uuid("live-grows");
+    let body = live_body(&dev, &seats);
+    let res = put_live_at(&instance, &admin, &dev, "", &body).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let first: Value = serde_json::from_str(&text(res).await).unwrap();
+    let u1 = first["updated_at"].as_i64().unwrap();
+    // The base matches, so the state is taken whatever the change's age; the moment grows by one.
+    let res = put_live_at(
+        &instance,
+        &admin,
+        &dev,
+        &format!("?base={u1}&age=31536000000"),
+        &body,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let second: Value = serde_json::from_str(&text(res).await).unwrap();
+    let u2 = second["updated_at"].as_i64().unwrap();
+    assert_eq!(u2, u1 + 1, "the moment grows also from a change long ago");
+}
 #[allow(clippy::too_many_lines)]
 #[tokio::test]
 async fn oversized_and_badly_shaped_live_states_are_refused() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    instance.member(&admin, "bren", "bren correct horse").await;
+    instance.member(&admin, "bren", &common::password()).await;
     let admin_id = user_id(&instance, "admin").await;
     let bren_id = user_id(&instance, "bren").await;
     // A state past 512 KiB is refused, however well it is shaped.
@@ -2463,7 +2587,7 @@ async fn oversized_and_badly_shaped_live_states_are_refused() {
     });
     assert_eq!(
         put_live(&instance, &admin, &uuid("live-long-ok"), &kept.to_string()).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     // It is dropped again, so nothing above is kept.
     assert_eq!(
@@ -2508,8 +2632,22 @@ async fn oversized_and_badly_shaped_live_states_are_refused() {
         &live_body(&uuid("live-long"), &[long, live_user_seat(bren_id, "Bren")]),
     )
     .await;
-    // A seated user that no longer exists: the game is kept, its seat cleared of that user,
-    // rather than the save refused.
+    // A writer id past 64 characters is not a game the server can read.
+    let mut long_writer: Value = serde_json::from_str(&live_body(
+        &uuid("live-writer"),
+        &live_pair(admin_id, bren_id),
+    ))
+    .unwrap();
+    long_writer["writer"] = json!("x".repeat(65));
+    assert_refused(
+        &instance,
+        &admin,
+        &uuid("live-writer"),
+        &long_writer.to_string(),
+    )
+    .await;
+    // A seated user that no longer exists: the game is kept, its seat sitting on as a guest by
+    // its name rather than the save refused.
     let ghost = live_body(
         &uuid("live-ghost"),
         &[
@@ -2519,7 +2657,7 @@ async fn oversized_and_badly_shaped_live_states_are_refused() {
     );
     assert_eq!(
         put_live(&instance, &admin, &uuid("live-ghost"), &ghost).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     // Not a game at all.
     assert_refused(&instance, &admin, &uuid("live-junk"), "not a game").await;
@@ -2564,13 +2702,13 @@ async fn oversized_and_badly_shaped_live_states_are_refused() {
 async fn saving_a_finished_game_removes_its_live_game() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    instance.member(&admin, "bren", "bren correct horse").await;
+    instance.member(&admin, "bren", &common::password()).await;
     let admin_id = user_id(&instance, "admin").await;
     let bren_id = user_id(&instance, "bren").await;
     let live = live_body(&uuid("live-two"), &live_pair(admin_id, bren_id));
     assert_eq!(
         put_live(&instance, &admin, &uuid("live-two"), &live).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     // The finished game is saved under the same device id, in the same step that drops the live one.
     let finished = game_body(
@@ -2601,7 +2739,7 @@ async fn saving_a_finished_game_removes_its_live_game() {
 async fn deleting_a_user_removes_the_live_games_they_host() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let bren = instance.member(&admin, "bren", "bren correct horse").await;
+    let bren = instance.member(&admin, "bren", &common::password()).await;
     let admin_id = user_id(&instance, "admin").await;
     let bren_id = user_id(&instance, "bren").await;
     // Bren hosts a live game with the admin seated.
@@ -2614,7 +2752,7 @@ async fn deleting_a_user_removes_the_live_games_they_host() {
     );
     assert_eq!(
         put_live(&instance, &bren, &uuid("live-three"), &live).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     let res = instance.send(get("/api/games/live", Some(&admin))).await;
     let list: Value = serde_json::from_str(&text(res).await).unwrap();
@@ -2639,7 +2777,7 @@ async fn deleting_a_user_removes_the_live_games_they_host() {
 async fn a_live_game_keeps_saving_after_one_of_its_players_is_deleted() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    instance.member(&admin, "gus", "gus correct horse").await;
+    instance.member(&admin, "gus", &common::password()).await;
     let admin_id = user_id(&instance, "admin").await;
     let gus_id = user_id(&instance, "gus").await;
     // The admin hosts a live game with Gus seated; Gus is deleted while it runs.
@@ -2652,7 +2790,7 @@ async fn a_live_game_keeps_saving_after_one_of_its_players_is_deleted() {
     );
     assert_eq!(
         put_live(&instance, &admin, &uuid("live-gone"), &body).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     let res = instance
         .send(with_cookie(
@@ -2661,11 +2799,11 @@ async fn a_live_game_keeps_saving_after_one_of_its_players_is_deleted() {
         ))
         .await;
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
-    // The device sends the game on, Gus's seat and all: it is kept, the seat cleared of him
-    // rather than the whole save refused.
+    // The device sends the game on, Gus's seat and all: it is kept, the seat sitting on as a
+    // guest by his name rather than the whole save refused.
     assert_eq!(
         put_live(&instance, &admin, &uuid("live-gone"), &body).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     let stored: String = sqlx::query_scalar("SELECT state FROM live_games WHERE device_id = ?")
         .bind(uuid("live-gone"))
@@ -2676,22 +2814,13 @@ async fn a_live_game_keeps_saving_after_one_of_its_players_is_deleted() {
     let seats = stored["seats"].as_array().unwrap();
     assert_eq!(seats.len(), 2);
     assert_eq!(seats[0]["who"]["id"], json!(admin_id));
-    assert!(seats[1]["who"].is_null(), "the deleted user is still named");
+    assert_eq!(
+        seats[1]["who"],
+        json!({ "kind": "guest" }),
+        "the deleted user is still named"
+    );
     assert_eq!(seats[1]["name"], json!("Gus"), "the seat keeps its name");
-    // Only the admin sits in the seating of the game now.
-    let game: i64 = sqlx::query_scalar("SELECT id FROM live_games WHERE device_id = ?")
-        .bind(uuid("live-gone"))
-        .fetch_one(&instance.state.db)
-        .await
-        .unwrap();
-    let seated: Vec<i64> =
-        sqlx::query_scalar("SELECT user FROM live_game_users WHERE live_game = ?")
-            .bind(game)
-            .fetch_all(&instance.state.db)
-            .await
-            .unwrap();
-    assert_eq!(seated, vec![admin_id]);
-    // The game still lists, with both seats as before.
+    // The game still lists, with both seats as before, the guest's among them.
     let res = instance.send(get("/api/games/live", Some(&admin))).await;
     let list: Value = serde_json::from_str(&text(res).await).unwrap();
     let games = list.as_array().unwrap();
@@ -2702,13 +2831,13 @@ async fn a_live_game_keeps_saving_after_one_of_its_players_is_deleted() {
 async fn a_live_game_with_no_change_for_a_day_is_stalled() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    instance.member(&admin, "bren", "bren correct horse").await;
+    instance.member(&admin, "bren", &common::password()).await;
     let admin_id = user_id(&instance, "admin").await;
     let bren_id = user_id(&instance, "bren").await;
     let body = live_body(&uuid("live-stalled"), &live_pair(admin_id, bren_id));
     assert_eq!(
         put_live(&instance, &admin, &uuid("live-stalled"), &body).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     // A change older than a day makes the game stalled.
     sqlx::query("UPDATE live_games SET updated_at = updated_at - 90_000_000")
@@ -2723,11 +2852,9 @@ async fn a_live_game_with_no_change_for_a_day_is_stalled() {
 async fn a_stalled_game_is_answered_only_to_its_host_its_seats_and_an_admin() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let bren = instance.member(&admin, "bren", "bren correct horse").await;
-    let gus = instance.member(&admin, "gus", "gus correct horse").await;
-    let coral = instance
-        .member(&admin, "coral", "coral correct horse")
-        .await;
+    let bren = instance.member(&admin, "bren", &common::password()).await;
+    let gus = instance.member(&admin, "gus", &common::password()).await;
+    let coral = instance.member(&admin, "coral", &common::password()).await;
     let bren_id = user_id(&instance, "bren").await;
     let gus_id = user_id(&instance, "gus").await;
     // Bren hosts; gus sits; the admin and coral neither host nor sit.
@@ -2740,7 +2867,7 @@ async fn a_stalled_game_is_answered_only_to_its_host_its_seats_and_an_admin() {
     );
     assert_eq!(
         put_live(&instance, &bren, &uuid("live-stalled"), &body).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     // A change older than a day makes the game stalled.
     sqlx::query("UPDATE live_games SET updated_at = updated_at - 90_000_000")
@@ -2777,17 +2904,33 @@ async fn a_stalled_game_is_answered_only_to_its_host_its_seats_and_an_admin() {
 async fn watching_a_live_game_answers_its_state_to_any_signed_in_user() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    instance.member(&admin, "bren", "bren correct horse").await;
-    instance.member(&admin, "gus", "gus correct horse").await;
+    instance.member(&admin, "bren", &common::password()).await;
+    let gus_password = common::password();
+    instance.member(&admin, "gus", &gus_password).await;
     let admin_id = user_id(&instance, "admin").await;
     let bren_id = user_id(&instance, "bren").await;
     let body = live_body(&uuid("live-watch"), &live_pair(admin_id, bren_id));
     assert_eq!(
         put_live(&instance, &admin, &uuid("live-watch"), &body).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
-    // A user who does not sit is answered the stored state, the same JSON the host is.
-    let gus = instance.sign_in_as("gus", "gus correct horse").await;
+    // A change carrying a history of its own: watching leaves the history out, an empty list in
+    // its place, and the host's own read keeps it.
+    let mut with_history: Value = serde_json::from_str(&body).unwrap();
+    with_history["history"] = json!([{ "turn": 1, "note": "a move" }]);
+    assert_eq!(
+        put_live(
+            &instance,
+            &admin,
+            &uuid("live-watch"),
+            &with_history.to_string()
+        )
+        .await,
+        StatusCode::OK
+    );
+    // A user who does not sit is answered the stored state, the same JSON the host is, less the
+    // history.
+    let gus = instance.sign_in_as("gus", &gus_password).await;
     assert_eq!(
         watch_status(&instance, Some(&gus), &uuid("live-watch")).await,
         StatusCode::OK
@@ -2806,6 +2949,10 @@ async fn watching_a_live_game_answers_its_state_to_any_signed_in_user() {
         ))
         .await;
     let full: Value = serde_json::from_str(&text(res).await).unwrap();
+    assert_eq!(watched["history"], json!([]));
+    assert_eq!(full["history"], json!([{ "turn": 1, "note": "a move" }]));
+    let mut watched = watched;
+    watched["history"] = full["history"].clone();
     assert_eq!(watched, full);
     assert_eq!(watched["id"], json!(uuid("live-watch")));
     // Signed out, the watch answers 401.
@@ -2829,14 +2976,53 @@ async fn watching_a_live_game_answers_its_state_to_any_signed_in_user() {
     );
 }
 #[tokio::test]
+async fn a_live_state_that_is_not_an_object_is_refused() {
+    let instance = Instance::new().await;
+    let admin = instance.sign_in().await;
+    instance.member(&admin, "bren", &common::password()).await;
+    let admin_id = user_id(&instance, "admin").await;
+    let bren_id = user_id(&instance, "bren").await;
+    // serde reads a struct from a JSON array of its fields in order, so a state sent as one would
+    // be read and then panic the writes by index; it is refused here, with the text of an
+    // unreadable game, and nothing is kept under the id.
+    let as_array = json!([
+        "commander",
+        "two-facing",
+        1_764_000_000_000i64,
+        1,
+        0,
+        null,
+        live_pair(admin_id, bren_id),
+    ]);
+    let device = uuid("live-array");
+    let res = instance
+        .send(with_cookie(
+            write(
+                Method::PUT,
+                &format!("/api/games/live/{device}"),
+                &as_array.to_string(),
+            ),
+            &admin,
+        ))
+        .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let body: Value = serde_json::from_str(&text(res).await).unwrap();
+    assert_eq!(
+        body["error"],
+        json!("That is not a game the server can read")
+    );
+    assert_eq!(
+        get_live_status(&instance, &admin, &device).await,
+        StatusCode::NOT_FOUND
+    );
+}
+#[tokio::test]
 async fn watching_a_stalled_game_is_hidden_from_an_outsider() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let bren = instance.member(&admin, "bren", "bren correct horse").await;
-    let gus = instance.member(&admin, "gus", "gus correct horse").await;
-    let coral = instance
-        .member(&admin, "coral", "coral correct horse")
-        .await;
+    let bren = instance.member(&admin, "bren", &common::password()).await;
+    let gus = instance.member(&admin, "gus", &common::password()).await;
+    let coral = instance.member(&admin, "coral", &common::password()).await;
     let bren_id = user_id(&instance, "bren").await;
     let gus_id = user_id(&instance, "gus").await;
     // Bren hosts; gus sits; coral neither hosts nor sits.
@@ -2849,7 +3035,7 @@ async fn watching_a_stalled_game_is_hidden_from_an_outsider() {
     );
     assert_eq!(
         put_live(&instance, &bren, &uuid("live-stalled-watch"), &body).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     // A change older than a day makes the game stalled.
     sqlx::query("UPDATE live_games SET updated_at = updated_at - 90_000_000")
@@ -2879,7 +3065,7 @@ async fn watching_a_stalled_game_is_hidden_from_an_outsider() {
 async fn thirty_live_games_are_all_listed_with_their_records() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let bren = instance.member(&admin, "bren", "bren correct horse").await;
+    let bren = instance.member(&admin, "bren", &common::password()).await;
     let admin_id = user_id(&instance, "admin").await;
     let bren_id = user_id(&instance, "bren").await;
     // One saved game admin won, and bren accepted his seat: the records the live seats carry.
@@ -2902,7 +3088,7 @@ async fn thirty_live_games_are_all_listed_with_their_records() {
         .await,
         StatusCode::NO_CONTENT
     );
-    let gus = instance.member(&admin, "gus", "gus correct horse").await;
+    let gus = instance.member(&admin, "gus", &common::password()).await;
     // Thirty live games, ten a host, each with the two users as its seats.
     for i in 0..30 {
         let device = uuid(&format!("live-many-{i}"));
@@ -2915,7 +3101,7 @@ async fn thirty_live_games_are_all_listed_with_their_records() {
         );
         assert_eq!(
             put_live(&instance, [&admin, &bren, &gus][i / 10], &device, &body).await,
-            StatusCode::NO_CONTENT
+            StatusCode::OK
         );
     }
     let res = instance.send(get("/api/games/live", Some(&admin))).await;
@@ -3014,7 +3200,7 @@ async fn a_live_state_with_an_unclaimed_seat_is_accepted() {
     let body = live_body(&uuid("live-unclaimed"), &seats);
     assert_eq!(
         put_live(&instance, &admin, &uuid("live-unclaimed"), &body).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     // The summary lists the unclaimed seat as it is, and the host can read the state back.
     let res = instance.send(get("/api/games/live", Some(&admin))).await;
@@ -3029,7 +3215,7 @@ async fn a_live_state_with_an_unclaimed_seat_is_accepted() {
 async fn list_live_for_an_admin_lists_another_users_game() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let bren = instance.member(&admin, "bren", "bren correct horse").await;
+    let bren = instance.member(&admin, "bren", &common::password()).await;
     let admin_id = user_id(&instance, "admin").await;
     let bren_id = user_id(&instance, "bren").await;
     // Bren hosts a game the admin does not sit in.
@@ -3042,7 +3228,7 @@ async fn list_live_for_an_admin_lists_another_users_game() {
     );
     assert_eq!(
         put_live(&instance, &bren, &uuid("live-admin"), &body).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     // The admin is answered every live game on the instance, with can_close and not as host.
     let res = instance.send(get("/api/games/live", Some(&admin))).await;
@@ -3054,8 +3240,9 @@ async fn list_live_for_an_admin_lists_another_users_game() {
     // The admin sits a seat of it, so it counts as seated for them too.
     assert_eq!(list[0]["seated"], true);
     // A user who neither hosts nor sits sees the game too, as every signed-in user does.
-    instance.member(&admin, "gus", "gus correct horse").await;
-    let gus = instance.sign_in_as("gus", "gus correct horse").await;
+    let gus_password = common::password();
+    instance.member(&admin, "gus", &gus_password).await;
+    let gus = instance.sign_in_as("gus", &gus_password).await;
     let res = instance.send(get("/api/games/live", Some(&gus))).await;
     let list: Value = serde_json::from_str(&text(res).await).unwrap();
     assert_eq!(list.as_array().unwrap().len(), 1);
@@ -3067,13 +3254,13 @@ async fn list_live_for_an_admin_lists_another_users_game() {
 async fn an_admin_discards_another_users_live_game_and_it_stays_closed() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let bren = instance.member(&admin, "bren", "bren correct horse").await;
+    let bren = instance.member(&admin, "bren", &common::password()).await;
     let admin_id = user_id(&instance, "admin").await;
     let bren_id = user_id(&instance, "bren").await;
     let body = live_body(&uuid("live-discard"), &live_pair(admin_id, bren_id));
     assert_eq!(
         put_live(&instance, &bren, &uuid("live-discard"), &body).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     // The admin discards the game Bren hosts; it is gone for everyone.
     assert_eq!(
@@ -3090,16 +3277,70 @@ async fn an_admin_discards_another_users_live_game_and_it_stays_closed() {
     );
 }
 #[tokio::test]
+async fn a_discarded_game_sent_as_finished_is_gone_and_a_saved_one_is_answered() {
+    let instance = Instance::new().await;
+    let admin = instance.sign_in().await;
+    instance.member(&admin, "bren", &common::password()).await;
+    let seats = live_pair(
+        user_id(&instance, "admin").await,
+        user_id(&instance, "bren").await,
+    );
+    // A game discarded while it runs: its device id is recorded closed.
+    let discarded = uuid("live-discarded-result");
+    let res = put_live_at(
+        &instance,
+        &admin,
+        &discarded,
+        "",
+        &live_body(&discarded, &seats),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        delete_live(&instance, &admin, &discarded).await,
+        StatusCode::NO_CONTENT
+    );
+    // Sent as finished under that id, it is Gone and saves nothing: it was discarded.
+    let result = game_body(
+        &discarded,
+        Some(0),
+        &[seat(None, true, "Ana"), seat(None, true, "Bo")],
+    );
+    assert_eq!(
+        post_game(&instance, &admin, &result).await,
+        StatusCode::GONE
+    );
+    let res = instance.send(get("/api/games", Some(&admin))).await;
+    let list: Value = serde_json::from_str(&text(res).await).unwrap();
+    assert_eq!(
+        list.as_array().unwrap().len(),
+        0,
+        "a discarded game was saved"
+    );
+    // A saved game sent again is still answered, the retry after a lost answer.
+    let saved = uuid("live-saved-again");
+    let result = game_body(
+        &saved,
+        Some(0),
+        &[seat(None, true, "Ana"), seat(None, true, "Bo")],
+    );
+    assert_eq!(post_game(&instance, &admin, &result).await, StatusCode::OK);
+    assert_eq!(post_game(&instance, &admin, &result).await, StatusCode::OK);
+    let res = instance.send(get("/api/games", Some(&admin))).await;
+    let list: Value = serde_json::from_str(&text(res).await).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+}
+#[tokio::test]
 async fn a_seated_user_who_is_not_host_cannot_end_the_game() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let bren = instance.member(&admin, "bren", "bren correct horse").await;
+    let bren = instance.member(&admin, "bren", &common::password()).await;
     let admin_id = user_id(&instance, "admin").await;
     let bren_id = user_id(&instance, "bren").await;
     let body = live_body(&uuid("live-not-host"), &live_pair(admin_id, bren_id));
     assert_eq!(
         put_live(&instance, &admin, &uuid("live-not-host"), &body).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     // Bren sits but does not host and is no admin: the end is answered as if the game were not his.
     assert_eq!(
@@ -3117,7 +3358,7 @@ async fn a_seated_user_who_is_not_host_cannot_end_the_game() {
 async fn ending_a_live_game_saves_it_under_its_host_with_the_winner() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let bren = instance.member(&admin, "bren", "bren correct horse").await;
+    let bren = instance.member(&admin, "bren", &common::password()).await;
     let admin_id = user_id(&instance, "admin").await;
     let bren_id = user_id(&instance, "bren").await;
     // Bren hosts; the admin ends the game and picks seat 1, Bren's.
@@ -3130,7 +3371,7 @@ async fn ending_a_live_game_saves_it_under_its_host_with_the_winner() {
     );
     assert_eq!(
         put_live(&instance, &bren, &uuid("live-end"), &body).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     let res = end_live(&instance, &admin, &uuid("live-end"), Some(1)).await;
     assert_eq!(res.status(), StatusCode::OK);
@@ -3164,7 +3405,7 @@ async fn ending_a_live_game_saves_it_under_its_host_with_the_winner() {
 async fn an_admin_ending_a_live_game_leaves_its_host_accepted_and_the_admin_waiting() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let bren = instance.member(&admin, "bren", "bren correct horse").await;
+    let bren = instance.member(&admin, "bren", &common::password()).await;
     let admin_id = user_id(&instance, "admin").await;
     let bren_id = user_id(&instance, "bren").await;
     // Bren hosts a live game with the admin seated; the admin ends it.
@@ -3177,7 +3418,7 @@ async fn an_admin_ending_a_live_game_leaves_its_host_accepted_and_the_admin_wait
     );
     assert_eq!(
         put_live(&instance, &bren, &uuid("live-end-seat"), &body).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     assert_eq!(
         end_live(&instance, &admin, &uuid("live-end-seat"), Some(0))
@@ -3216,13 +3457,13 @@ async fn an_admin_ending_a_live_game_leaves_its_host_accepted_and_the_admin_wait
 async fn ending_a_live_game_can_be_a_draw() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    instance.member(&admin, "bren", "bren correct horse").await;
+    instance.member(&admin, "bren", &common::password()).await;
     let admin_id = user_id(&instance, "admin").await;
     let bren_id = user_id(&instance, "bren").await;
     let body = live_body(&uuid("live-draw"), &live_pair(admin_id, bren_id));
     assert_eq!(
         put_live(&instance, &admin, &uuid("live-draw"), &body).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     let res = end_live(&instance, &admin, &uuid("live-draw"), None).await;
     assert_eq!(res.status(), StatusCode::OK);
@@ -3238,18 +3479,172 @@ async fn ending_a_live_game_can_be_a_draw() {
         StatusCode::GONE
     );
 }
+#[tokio::test]
+async fn a_game_ended_from_the_server_ends_at_its_last_change() {
+    let instance = Instance::new().await;
+    let admin = instance.sign_in().await;
+    instance.member(&admin, "bren", &common::password()).await;
+    let seats = live_pair(
+        user_id(&instance, "admin").await,
+        user_id(&instance, "bren").await,
+    );
+    let dev = uuid("live-end-moment");
+    let body = live_body(&dev, &seats);
+    let res = put_live_at(&instance, &admin, &dev, "", &body).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let first: Value = serde_json::from_str(&text(res).await).unwrap();
+    let u1 = first["updated_at"].as_i64().unwrap();
+    // A change older than now is the last change at the table.
+    let res = put_live_at(
+        &instance,
+        &admin,
+        &dev,
+        &format!("?base={u1}&age=3600000"),
+        &body,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let second: Value = serde_json::from_str(&text(res).await).unwrap();
+    let u2 = second["updated_at"].as_i64().unwrap();
+    let res = end_live(&instance, &admin, &dev, Some(0)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let saved: Value = serde_json::from_str(&text(res).await).unwrap();
+    assert_eq!(
+        saved["ended_at"],
+        json!(u2 / 1000),
+        "the end is the last change at the table"
+    );
+    // A start after the last change still ends at the start, never before it.
+    let later = uuid("live-end-later");
+    let mut started_later: Value = serde_json::from_str(&live_body(&later, &seats)).unwrap();
+    started_later["started_at"] = json!(4_000_000_000_000i64);
+    let res = put_live_at(&instance, &admin, &later, "", &started_later.to_string()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = end_live(&instance, &admin, &later, None).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let saved: Value = serde_json::from_str(&text(res).await).unwrap();
+    assert_eq!(saved["started_at"], json!(4_000_000_000i64));
+    assert_eq!(saved["ended_at"], json!(4_000_000_000i64));
+}
+#[tokio::test]
+async fn ending_a_live_game_keeps_everything_about_its_seats() {
+    let instance = Instance::new().await;
+    let admin = instance.sign_in().await;
+    let deck = instance.new_deck(&admin, "Storm", None).await;
+    let admin_id = user_id(&instance, "admin").await;
+    let dev = uuid("live-end-seats");
+    // A user with a deck and commanders, a guest with counters, and an empty seat; the game
+    // started from another seat than the one whose turn it is.
+    let seats = vec![
+        json!({
+            "who": { "kind": "user", "id": admin_id },
+            "name": "admin",
+            "colour": "slate",
+            "art": null,
+            "deck": { "id": deck, "name": "Storm" },
+            "commanders": ["Slimefoot", "Gisha"],
+            "life": 20,
+            "poison": 1,
+            "out": false,
+            "out_by": null,
+            "counters": [{ "kind": "poison", "name": "", "value": 1 }],
+            "time_ms": 60_000,
+        }),
+        json!({
+            "who": { "kind": "guest" },
+            "name": "Gene",
+            "colour": "slate",
+            "art": null,
+            "deck": null,
+            "commanders": [],
+            "life": 40,
+            "poison": 0,
+            "out": true,
+            "out_by": "life",
+            "counters": [{ "kind": "tax", "name": "", "value": 2 }],
+            "time_ms": 0,
+        }),
+        json!({
+            "who": null,
+            "name": "Player 3",
+            "colour": "slate",
+            "art": null,
+            "deck": null,
+            "commanders": [],
+            "life": 40,
+            "poison": 0,
+            "out": false,
+            "out_by": null,
+            "counters": [],
+            "time_ms": 0,
+        }),
+    ];
+    let mut body: Value = serde_json::from_str(&live_body(&dev, &seats)).unwrap();
+    body["first"] = json!(2);
+    body["active"] = json!(0);
+    let res = put_live_at(&instance, &admin, &dev, "", &body.to_string()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = end_live(&instance, &admin, &dev, Some(1)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let saved: Value = serde_json::from_str(&text(res).await).unwrap();
+    let kept = saved["seats"].as_array().unwrap();
+    assert_eq!(kept.len(), 3);
+    // The user's seat keeps its user, deck, commanders, counters and time.
+    assert_eq!(kept[0]["user"], json!(admin_id));
+    assert_eq!(kept[0]["deck"], json!(deck));
+    assert_eq!(kept[0]["deck_name"], json!("Storm"));
+    assert_eq!(kept[0]["commanders"], json!(["Slimefoot", "Gisha"]));
+    assert_eq!(kept[0]["life"], json!(20));
+    assert_eq!(kept[0]["poison"], json!(1));
+    assert_eq!(
+        kept[0]["counters"],
+        json!([{ "kind": "poison", "name": "", "value": 1 }])
+    );
+    assert_eq!(kept[0]["time_ms"], json!(60_000));
+    // The guest's seat keeps its name, its way out and its counters, and names no user.
+    assert!(kept[1]["user"].is_null());
+    assert_eq!(kept[1]["name"], json!("Gene"));
+    assert_eq!(kept[1]["out"], json!(true));
+    assert_eq!(kept[1]["out_by"], json!("life"));
+    assert_eq!(
+        kept[1]["counters"],
+        json!([{ "kind": "tax", "name": "", "value": 2 }])
+    );
+    // The empty seat stays empty.
+    assert!(kept[2]["user"].is_null());
+    assert_eq!(kept[2]["name"], json!("Player 3"));
+    // Unclaimed: the empty seat only; the user and the guest are not unclaimed. And the start
+    // seat is kept, different from the active one.
+    let game = game_id(&instance, &dev).await;
+    let first_seat: Option<i64> = sqlx::query_scalar("SELECT first_seat FROM games WHERE id = ?")
+        .bind(game)
+        .fetch_one(&instance.state.db)
+        .await
+        .unwrap();
+    assert_eq!(first_seat, Some(2), "the start seat is kept");
+    for (seat_no, unclaimed) in [(0, 0), (1, 0), (2, 1)] {
+        let kept: i64 =
+            sqlx::query_scalar("SELECT unclaimed FROM game_seats WHERE game = ? AND seat = ?")
+                .bind(game)
+                .bind(seat_no)
+                .fetch_one(&instance.state.db)
+                .await
+                .unwrap();
+        assert_eq!(kept, unclaimed, "seat {seat_no}");
+    }
+}
 
 #[tokio::test]
 async fn a_seated_user_cannot_end_a_live_game_by_saving_a_result_for_it() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let bren = instance.member(&admin, "bren", "bren correct horse").await;
+    let bren = instance.member(&admin, "bren", &common::password()).await;
     let admin_id = user_id(&instance, "admin").await;
     let bren_id = user_id(&instance, "bren").await;
     let live = live_body(&uuid("live-forged"), &live_pair(admin_id, bren_id));
     assert_eq!(
         put_live(&instance, &admin, &uuid("live-forged"), &live).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     let result = game_body(
         &uuid("live-forged"),
@@ -3266,7 +3661,7 @@ async fn a_seated_user_cannot_end_a_live_game_by_saving_a_result_for_it() {
     // The game goes on for its host, who can still save its real result, once.
     assert_eq!(
         put_live(&instance, &admin, &uuid("live-forged"), &live).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     assert_eq!(post_game(&instance, &admin, &result).await, StatusCode::OK);
     assert_eq!(post_game(&instance, &admin, &result).await, StatusCode::OK);
@@ -3278,28 +3673,36 @@ async fn a_seated_user_cannot_end_a_live_game_by_saving_a_result_for_it() {
 }
 
 #[tokio::test]
-async fn a_user_with_ten_live_games_cannot_start_another() {
+async fn a_user_with_fifty_live_games_cannot_start_another() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    let bren = instance.member(&admin, "bren", "bren correct horse").await;
+    let bren = instance.member(&admin, "bren", &common::password()).await;
     let seats = live_pair(
         user_id(&instance, "admin").await,
         user_id(&instance, "bren").await,
     );
-    let id = |n: usize| uuid(&format!("ten-{n}"));
-    for n in 0..10 {
+    let id = |n: usize| uuid(&format!("fifty-{n}"));
+    // Eleven games, as many as a device may have started offline: all are kept.
+    for n in 0..11 {
         assert_eq!(
             put_live(&instance, &admin, &id(n), &live_body(&id(n), &seats)).await,
-            StatusCode::NO_CONTENT
+            StatusCode::OK
         );
     }
-    let eleventh = live_body(&id(10), &seats);
+    // Up to fifty.
+    for n in 11..50 {
+        assert_eq!(
+            put_live(&instance, &admin, &id(n), &live_body(&id(n), &seats)).await,
+            StatusCode::OK
+        );
+    }
+    // The fifty-first is refused.
     let res = instance
         .send(with_cookie(
             write(
                 Method::PUT,
-                &format!("/api/games/live/{}", id(10)),
-                &eleventh,
+                &format!("/api/games/live/{}", id(50)),
+                &live_body(&id(50), &seats),
             ),
             &admin,
         ))
@@ -3308,20 +3711,20 @@ async fn a_user_with_ten_live_games_cannot_start_another() {
     assert!(
         text(res)
             .await
-            .contains("You have 10 games in progress. End or discard one to start another.")
+            .contains("You have 50 games in progress. End or discard one to start another.")
     );
-    // The ten go on, and someone who only sits in them starts their own.
+    // The fifty go on, and someone who only sits in them starts their own.
     assert_eq!(
         put_live(&instance, &admin, &id(0), &live_body(&id(0), &seats)).await,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     assert_eq!(
-        put_live(&instance, &bren, &id(11), &live_body(&id(11), &seats)).await,
-        StatusCode::NO_CONTENT
+        put_live(&instance, &bren, &id(51), &live_body(&id(51), &seats)).await,
+        StatusCode::OK
     );
     // The refused game was played on its device: its result is still saved, and frees no place.
     let finished = game_body(
-        &id(10),
+        &id(50),
         Some(0),
         &[seat(None, true, "Ana"), seat(None, true, "Bo")],
     );
@@ -3330,7 +3733,7 @@ async fn a_user_with_ten_live_games_cannot_start_another() {
         StatusCode::OK
     );
     assert_eq!(
-        put_live(&instance, &admin, &id(12), &live_body(&id(12), &seats)).await,
+        put_live(&instance, &admin, &id(52), &live_body(&id(52), &seats)).await,
         StatusCode::BAD_REQUEST
     );
     // Discarding one makes room for one.
@@ -3339,8 +3742,8 @@ async fn a_user_with_ten_live_games_cannot_start_another() {
         StatusCode::NO_CONTENT
     );
     assert_eq!(
-        put_live(&instance, &admin, &id(12), &live_body(&id(12), &seats)).await,
-        StatusCode::NO_CONTENT
+        put_live(&instance, &admin, &id(52), &live_body(&id(52), &seats)).await,
+        StatusCode::OK
     );
     // An id no device makes is refused, live or finished.
     assert_eq!(
@@ -3356,4 +3759,20 @@ async fn a_user_with_ten_live_games_cannot_start_another() {
         post_game(&instance, &admin, &odd).await,
         StatusCode::BAD_REQUEST
     );
+}
+#[tokio::test]
+async fn me_answers_the_signed_in_users_id() {
+    let instance = Instance::new().await;
+    let admin = instance.sign_in().await;
+    // Signed in, the id is the user's number, where the name is.
+    let res = instance.send(get("/api/auth/me", Some(&admin))).await;
+    let me: Value = serde_json::from_str(&text(res).await).unwrap();
+    let id = user_id(&instance, "admin").await;
+    assert_eq!(me["id"], json!(id));
+    assert_eq!(me["username"], json!("admin"));
+    // Signed out, both are nothing.
+    let res = instance.send(get("/api/auth/me", None)).await;
+    let me: Value = serde_json::from_str(&text(res).await).unwrap();
+    assert!(me["id"].is_null());
+    assert!(me["username"].is_null());
 }

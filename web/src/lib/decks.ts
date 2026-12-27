@@ -3,7 +3,7 @@ import { toast } from 'sonner'
 
 import { api, errorText, queryClient, refetchWhenIdle } from '@/lib/api'
 import { artOf } from '@/lib/art-crop'
-import type { MpcArt } from '@/lib/prints'
+import { isToken, type MpcArt } from '@/lib/prints'
 
 export type Board = 'commander' | 'main' | 'side' | 'maybe' | 'tokens'
 
@@ -63,8 +63,9 @@ export interface DeckCard {
   card: CardView
 }
 
-/** An MPC Autofill scan at a width in pixels. */
-export const mpcImage = (art: MpcArt, width = 400) => `/img/mpc/${art.id}?w=${width}`
+/** An MPC Autofill scan at a width in pixels; the address carries the picture's ending `.jpg`,
+ * and the plain id decks and phones hold answers the same picture. */
+export const mpcImage = (art: MpcArt, width = 400) => `/img/mpc/${art.id}.jpg?w=${width}`
 
 /** The card a deck is known by: its first commander, else its first main card. */
 export const leadCard = (cards: DeckCard[]) =>
@@ -125,7 +126,7 @@ export const TAGS_MAX = 10
 export const sameTag = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
 /** Every tag the decks wear, once each whatever its capitals, by name. */
-export function deckTags(decks: DeckSummary[]): string[] {
+export function deckTags(decks: { tags: string[] }[]): string[] {
   const seen = new Map<string, string>()
   for (const tag of decks.flatMap((d) => d.tags)) if (!seen.has(tag.toLowerCase())) seen.set(tag.toLowerCase(), tag)
   return [...seen.values()].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
@@ -186,6 +187,25 @@ export function settled(deck: Deck) {
   void queryClient.invalidateQueries({ queryKey: DECKS })
 }
 
+/** The quiet refresh's answer: the deck takes the place of the one shown, unless a change of it is
+ * running or waiting to be sent; then the deck is read from the server once the last ends. */
+export function refreshSettled(deck: Deck) {
+  if (queryClient.isMutating({ mutationKey: deckKey(deck.id) }) > 0) refetchWhenIdle(deckKey(deck.id))
+  else settled(deck)
+}
+
+/** The quiet refresh, asked once per opening of a deck of one's own: the server brings the deck's
+ * pictures and prices up to date and answers the deck, or 204 when there was nothing to do.
+ * Silence is the rule: 204, an error and being offline are nothing to say, and the request is
+ * never kept for later. */
+export function refreshDeck(id: number) {
+  return api<Deck>(`/api/decks/${id}/refresh`, { method: 'POST', wait: false })
+    .then((deck) => {
+      if (deck) refreshSettled(deck)
+    })
+    .catch(() => undefined)
+}
+
 /**
  * Every change to a deck applies on screen at once and is saved behind it; the server's answer
  * replaces what was guessed, and a refusal puts the deck back as it was.
@@ -200,13 +220,15 @@ export function useDeckChange<T>(
 
 /** What a deck's changes run with, out of the hook so a test can drive them without React. Only the
  * last answer is kept, so an older one never replaces a newer guess; a refusal while newer changes
- * are on their way leaves theirs in place and reads the deck from the server once the last ends. */
+ * are on their way leaves theirs in place and reads the deck from the server once the last ends.
+ * The changes carry the deck's name, so a save of another deck or print never counts against them. */
 export function deckChangeOptions<T>(
   id: number,
   send: (input: T) => Promise<Deck>,
   guess?: (deck: Deck, input: T) => Deck,
 ) {
   return {
+    mutationKey: deckKey(id),
     mutationFn: send,
     onMutate: async (input: T) => {
       await queryClient.cancelQueries({ queryKey: deckKey(id) })
@@ -216,13 +238,14 @@ export function deckChangeOptions<T>(
     },
     onError: (error: unknown, _input: T, context: { before?: Deck } | undefined) => {
       // A refusal while newer changes are on their way must not write the old deck back over them.
-      if (context?.before && queryClient.isMutating() <= 1) queryClient.setQueryData(deckKey(id), context.before)
+      if (context?.before && queryClient.isMutating({ mutationKey: deckKey(id) }) <= 1)
+        queryClient.setQueryData(deckKey(id), context.before)
       else if (context?.before) refetchWhenIdle(deckKey(id))
       toast.error(errorText(error))
     },
     onSuccess: (deck: Deck) => {
       // A newer change may be on its way; only the last answer is kept.
-      if (queryClient.isMutating() <= 1) settled(deck)
+      if (queryClient.isMutating({ mutationKey: deckKey(id) }) <= 1) settled(deck)
       else void queryClient.invalidateQueries({ queryKey: DECKS })
     },
   }
@@ -286,6 +309,13 @@ export const NEW_FORMATS = [
   { value: 'standard', label: 'Standard' },
 ] as const
 export type NewFormat = (typeof NEW_FORMATS)[number]['value']
+
+/** The pasted text that adds one card under a board's heading: its name, which the server looks
+ * the card up by; a token keeps its set and number, as its printing counts for tokens. */
+export function addLine(card: CardView, heading: string): string {
+  const printing = isToken(card) ? ` (${card.set}) ${card.collector_number}` : ''
+  return `${heading}\n1 ${card.name}${printing}`
+}
 
 /** A pasted list as a new deck. A list the server refuses leaves no empty deck behind. */
 export async function importList(name: string, format: NewFormat, text: string): Promise<Deck> {

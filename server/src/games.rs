@@ -6,17 +6,17 @@ use std::collections::{HashMap, HashSet};
 
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use jiff::{Timestamp, tz::TimeZone};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::auth::Session;
-use crate::backups::civil_from_days;
 use crate::error::{AppError, AppResult, checked_name};
 use crate::scryfall;
-use crate::time::{now, now_ms};
+use crate::time::{now, now_ms, zone};
 
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct GameDeck {
@@ -26,8 +26,6 @@ pub struct GameDeck {
     deck_id: i64,
     name: String,
     format: Option<String>,
-    /// The cards on the commander board by name, joined with " and " for partners; null for none.
-    commander: Option<String>,
     /// The commanders' names in board order, one per card; empty for none. Partners sit apart.
     commanders: Vec<String>,
     /// The first commander's art crop, through `/img`: the deck's own chosen art winning first,
@@ -83,11 +81,6 @@ pub async fn list(
         .map(|d| {
             let cards = by_deck.remove(&d.deck_id).unwrap_or_default();
             let commanders: Vec<String> = cards.iter().map(|c| c.name.clone()).collect();
-            let commander = if commanders.is_empty() {
-                None
-            } else {
-                Some(commanders.join(" and "))
-            };
             // The deck's own chosen art wins, as on deck covers; else the first commander's
             // Scryfall art.
             let art = d.cover.clone().or_else(|| {
@@ -103,7 +96,6 @@ pub async fn list(
                 deck_id: d.deck_id,
                 name: d.name,
                 format: d.format,
-                commander,
                 commanders,
                 art,
             }
@@ -474,12 +466,35 @@ fn starting_answers(body: &NewGame, host: i64) -> Vec<&str> {
         .collect()
 }
 
+/// A device id recorded closed with no saved game under it was discarded: a game sent under it
+/// does not come back, and nothing is saved. A game already saved under it is still answered,
+/// the retry after a lost answer.
+async fn check_discarded(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    device_id: &str,
+) -> AppResult<()> {
+    let discarded = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM closed_live_games WHERE device_id = ?)
+                 AND NOT EXISTS (SELECT 1 FROM games WHERE device_id = ?) AS "discarded!: bool""#,
+        device_id,
+        device_id
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    if discarded {
+        return Err(AppError::Gone);
+    }
+    Ok(())
+}
+
 /// Saves a finished game under `host`, the user it is kept as hosted by, which is the session's
 /// user for a game saved from the device and the live game's host for one ended from the server.
 /// The host's seat, and every seat with no user, start accepted; every other seat starts waiting
 /// for its user to accept or discard it. Saving ends the live game of the same device id in the
 /// same transaction and records its id closed, so a device still showing the game cannot put it
-/// back. Sending the same device game id again answers the saved game and saves nothing new.
+/// back. A device id recorded closed with no saved game under it was discarded: a game sent under
+/// it answers 410 Gone and saves nothing. Sending the same device game id again answers the saved
+/// game and saves nothing new.
 async fn store_finished(
     state: &AppState,
     body: &mut NewGame,
@@ -511,6 +526,8 @@ async fn store_finished(
     if anothers {
         return Err(AppError::NotFound);
     }
+    // A discarded game does not come back: it answers 410 Gone and saves nothing.
+    check_discarded(&mut tx, &body.device_id).await?;
     // Saving a finished game ends its live game too, in the same transaction: the game is kept
     // once it ends, so it is not kept live any more, and its device id is recorded closed.
     sqlx::query!("DELETE FROM live_games WHERE device_id = ?", body.device_id)
@@ -828,10 +845,17 @@ async fn stat_seats(state: &AppState, user: i64) -> AppResult<Vec<StatSeat>> {
     })
     .collect())
 }
-/// The UTC month key `YYYY-MM` of a Unix seconds moment, for the month a game ended in.
-fn month_key(seconds: i64) -> String {
-    let (year, month, _) = civil_from_days(seconds.div_euclid(86_400));
-    format!("{year:04}-{month:02}")
+/// The month key `YYYY-MM` a game counts in: the month and year its moment falls in, by the
+/// zone's rules on that day, summer time included. A moment beyond any calendar's reach keeps
+/// the far end of one; a game's moment always is within one.
+fn month_key(seconds: i64, zone: &TimeZone) -> String {
+    let ts = Timestamp::from_second(seconds).unwrap_or(if seconds.is_negative() {
+        Timestamp::MIN
+    } else {
+        Timestamp::MAX
+    });
+    let zdt = ts.to_zoned_datetime(zone.clone());
+    format!("{:04}-{:02}", zdt.year(), zdt.month())
 }
 /// Which game gave a deck its newest play: the moment it ended, the game's id and its format,
 /// which is the format the deck's row answers.
@@ -880,8 +904,11 @@ fn count_game(totals: &mut Totals, me: &StatSeat, seats: &[StatSeat]) {
         totals.draws += 1;
     }
     totals.results.push((me.ended_at, won, drawn));
-    // The month the game ended in, by its moment in UTC.
-    let month = totals.by_month.entry(month_key(me.ended_at)).or_default();
+    // The month the game ended in, by its moment in the server's zone.
+    let month = totals
+        .by_month
+        .entry(month_key(me.ended_at, zone()))
+        .or_default();
     month.0 += 1;
     if won {
         month.1 += 1;
@@ -1283,8 +1310,14 @@ pub async fn remove(
 const LIVE_STATE_MAX: usize = 512 * 1024;
 /// A live game with no change for this long, in ms, is stalled: a day without a move.
 const STALL_MS: i64 = 24 * 60 * 60 * 1000;
-/// How many live games one user may host at once.
-const LIVE_GAMES_MAX: i64 = 10;
+/// How many live games one user may host at once: a device may bring games it started offline,
+/// and the count is only so nobody can fill the disk. The interface keeps its own ten.
+const LIVE_GAMES_MAX: i64 = 50;
+/// How long ago a change may be claimed, in ms: a year. A device never sends a time of its own,
+/// only how long ago its last change was.
+const AGE_MAX: i64 = 365 * 24 * 60 * 60 * 1000;
+/// The most characters a state's writer id holds.
+const WRITER_MAX: usize = 64;
 
 /// The game state the server reads from what the device sends: the moments and turn the summary
 /// shows, and each seat's who, name, life, out, deck name, commanders, colour and art. The rest of
@@ -1296,6 +1329,11 @@ struct LiveState {
     started_at: i64,
     turn: i64,
     active: i64,
+    /// The random id of the device that last changed the state, as the device keeps it. It is
+    /// kept with the state as sent, like every field the server does not read, and read back to
+    /// tell the devices of one game apart.
+    #[serde(default)]
+    writer: Option<String>,
     seats: Vec<LiveSeat>,
 }
 
@@ -1423,10 +1461,11 @@ pub struct LiveGameSummary {
 }
 
 /// The checks a live game's state passes before it is kept: 2 to 6 seats, a known format and
-/// layout key, each name 1 to 32 characters, and every seated user that exists. A seat naming a
-/// user that is gone is cleared of that user instead of refused, the way `resolve_refs` settles a
-/// finished game, so the game goes on saving; the indices of the cleared seats are answered, to
-/// clean the stored state with. An unclaimed seat names nobody and passes.
+/// layout key, each name 1 to 32 characters, a writer id of at most 64 characters, and every
+/// seated user that exists. A seat naming a user that is gone sits on as a guest by the same
+/// name instead of refused, the way `resolve_refs` settles a finished game, so the game goes on
+/// saving; the indices of those seats are answered, to clean the stored state with. An unclaimed
+/// seat names nobody and passes.
 async fn check_live(state: &AppState, game: &mut LiveState) -> AppResult<Vec<usize>> {
     if game.seats.len() < MIN_SEATS || game.seats.len() > MAX_SEATS {
         return Err(AppError::bad("A game holds 2 to 6 seats"));
@@ -1437,12 +1476,18 @@ async fn check_live(state: &AppState, game: &mut LiveState) -> AppResult<Vec<usi
     if !LAYOUT_KEYS.contains(&game.layout.as_str()) {
         return Err(AppError::bad("Unknown layout"));
     }
+    if game
+        .writer
+        .as_ref()
+        .is_some_and(|writer| writer.chars().count() > WRITER_MAX)
+    {
+        return Err(AppError::bad("That is not a game the server can read"));
+    }
     let mut cleared: Vec<usize> = Vec::new();
     for (index, seat) in game.seats.iter_mut().enumerate() {
         checked_name(&seat.name, NAME_MAX)?;
-        // A seat named as a user names a user that sits at the table; one that is gone is left
-        // sitting the seat as no one does, as resolve_refs settles a deleted user of a finished
-        // game.
+        // A seat named as a user names a user that sits at the table; one that is gone sits on
+        // as a guest by the same name, as resolve_refs settles a deleted user of a finished game.
         if let Some(who) = &seat.who
             && who.kind == "user"
         {
@@ -1451,7 +1496,10 @@ async fn check_live(state: &AppState, game: &mut LiveState) -> AppResult<Vec<usi
                 .await?
                 .is_some();
             if !known {
-                seat.who = None;
+                seat.who = Some(LiveWho {
+                    kind: "guest".to_owned(),
+                    id: 0,
+                });
                 cleared.push(index);
             }
         }
@@ -1531,24 +1579,48 @@ fn live_summary(
     })
 }
 
+/// The query a put of a live state carries, beside the device id: the moment of the copy this
+/// device last had, and how long ago its last change was made. A device never sends a time of
+/// its own, for its clock may be wrong.
+#[derive(Deserialize, utoipa::IntoParams)]
+pub struct LivePutQuery {
+    /// The `updated_at` the server answered for the copy this device last had; absent for a game
+    /// the server never answered to it.
+    #[serde(default)]
+    base: Option<i64>,
+    /// How long ago the last change was made, in ms: 0 when negative, a year at most.
+    #[serde(default)]
+    age: Option<i64>,
+}
+
+/// What a taken state answers: the moment it is kept under, in ms. It only ever grows, and names
+/// one state: it is what `base` is compared with, the device's next `base`.
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct LiveMoment {
+    updated_at: i64,
+}
+
 /// Keeps a game going on the server: the host sends the whole game state with every change. It
 /// creates the live game the first time (the host is the session's user) and replaces its state
 /// after; another user sending to a device id they do not host is answered as if it did not exist,
 /// and a device id recorded closed is answered 410 Gone, so a device still showing a closed game
-/// cannot bring it back. The state is kept as sent, unknown fields and all; the seated users are
-/// rewritten from it.
+/// cannot bring it back. A device that is behind is told so with a 409: it sends the moment its
+/// copy has as `base` and how long ago its last change was as `age`, and the state is taken when
+/// that copy is the kept one, when the same device wrote both, or when its change is later than
+/// the kept moment. The state is kept as sent, unknown fields and all.
 #[utoipa::path(
     put,
     path = "/api/games/live/{device_id}",
-    params(("device_id" = String, Path)),
-    responses((status = NO_CONTENT))
+    params(("device_id" = String, Path), LivePutQuery),
+    responses((status = OK, body = LiveMoment))
 )]
 pub async fn put_live(
     State(state): State<AppState>,
     axum::Extension(session): axum::Extension<Session>,
     Path(device_id): Path<String>,
+    Query(query): Query<LivePutQuery>,
     body: Body,
-) -> AppResult<StatusCode> {
+) -> AppResult<Json<LiveMoment>> {
     checked_id(&device_id)?;
     // A state past 512 KiB is refused rather than read; the read is capped just past it so a huge
     // body is never buffered whole.
@@ -1558,28 +1630,37 @@ pub async fn put_live(
     if bytes.len() > LIVE_STATE_MAX {
         return Err(AppError::bad("That game is too large"));
     }
+    // A state that is not a JSON object is refused before anything reads it: serde reads a struct
+    // from an array of its fields in order, and the writes by index below and by the watch answer
+    // would panic on one.
+    if !serde_json::from_slice::<Value>(&bytes).is_ok_and(|value| value.is_object()) {
+        return Err(AppError::bad("That is not a game the server can read"));
+    }
     let mut game = serde_json::from_slice::<LiveState>(&bytes)
         .map_err(|_| AppError::bad("That is not a game the server can read"))?;
     let mut stored = String::from_utf8_lossy(&bytes).into_owned();
     let cleared = check_live(&state, &mut game).await?;
     if !cleared.is_empty() {
-        // The stored state is the cleaned one: a seat whose user is gone no names them, and the
-        // extra fields the state was sent with stay as they are.
+        // The stored state is the cleaned one: a seat whose user is gone sits on as a guest by
+        // its name, and the extra fields the state was sent with stay as they are.
         let mut value: Value =
             serde_json::from_slice(&bytes).map_err(|e| AppError::Internal(e.to_string()))?;
         for index in cleared {
-            value["seats"][index]["who"] = Value::Null;
+            value["seats"][index]["who"] = json!({ "kind": "guest" });
         }
         stored = serde_json::to_string(&value).map_err(|e| AppError::Internal(e.to_string()))?;
     }
     let mut tx = crate::db::begin(&state.db).await?;
     // Only the host may send to a device id that is already kept; anyone else is told it does not
     // exist, as a game that is not theirs.
-    let host = sqlx::query_scalar!("SELECT host FROM live_games WHERE device_id = ?", device_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    if let Some(host) = host
-        && host != session.user_id
+    let kept = sqlx::query!(
+        "SELECT host, state, updated_at FROM live_games WHERE device_id = ?",
+        device_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(kept) = &kept
+        && kept.host != session.user_id
     {
         return Err(AppError::NotFound);
     }
@@ -1593,8 +1674,32 @@ pub async fn put_live(
     if closed.is_some() {
         return Err(AppError::Gone);
     }
-    // Counted under the same write lock as the insert, so two sends at once cannot pass the limit.
-    if host.is_none() {
+    // How long ago the change was made, clamped: 0 when negative, a year at most. The server's
+    // now stands in for the device's clock, which may be wrong.
+    let now = now_ms();
+    let changed = match query.age {
+        Some(age) => now - age.clamp(0, AGE_MAX),
+        None => now,
+    };
+    let updated_at = if let Some(kept) = kept {
+        // The state is taken when the device's copy is the kept one, when the same device wrote
+        // both, or when its change is later than the kept moment; an interface from before the
+        // moment and the age, with neither, is always taken.
+        let kept_writer = serde_json::from_str::<LiveState>(&kept.state)
+            .ok()
+            .and_then(|s| s.writer);
+        let taken = (query.base.is_none() && query.age.is_none())
+            || query.base == Some(kept.updated_at)
+            || (game.writer.is_some() && game.writer == kept_writer)
+            || changed > kept.updated_at;
+        if !taken {
+            return Err(AppError::Conflict);
+        }
+        // The moment only ever grows, and names one state.
+        changed.max(kept.updated_at + 1)
+    } else {
+        // Counted under the same write lock as the insert, so two sends at once cannot pass the
+        // limit.
         let hosted = sqlx::query_scalar!(
             "SELECT COUNT(*) FROM live_games WHERE host = ?",
             session.user_id
@@ -1606,41 +1711,25 @@ pub async fn put_live(
                 "You have {LIVE_GAMES_MAX} games in progress. End or discard one to start another."
             )));
         }
-    }
-    let row = sqlx::query!(
+        changed
+    };
+    sqlx::query!(
         r#"INSERT INTO live_games (device_id, host, state, started_at, updated_at, created_at)
            VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT(device_id) DO UPDATE
-           SET state = excluded.state, updated_at = excluded.updated_at
-           RETURNING id AS "id!""#,
+           SET state = excluded.state, updated_at = excluded.updated_at,
+               started_at = excluded.started_at"#,
         device_id,
         session.user_id,
         stored,
         game.started_at,
-        now_ms(),
+        updated_at,
         now_ms()
     )
-    .fetch_one(&mut *tx)
+    .execute(&mut *tx)
     .await?;
-    // The seated users are rewritten from the state: whoever sits a seat as a user is seated here.
-    sqlx::query!("DELETE FROM live_game_users WHERE live_game = ?", row.id)
-        .execute(&mut *tx)
-        .await?;
-    for seat in &game.seats {
-        if let Some(who) = &seat.who
-            && who.kind == "user"
-        {
-            sqlx::query!(
-                "INSERT OR IGNORE INTO live_game_users (live_game, user) VALUES (?, ?)",
-                row.id,
-                who.id
-            )
-            .execute(&mut *tx)
-            .await?;
-        }
-    }
     tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(LiveMoment { updated_at }))
 }
 
 /// Every live game on the instance, newest change first, each as a summary only: never the full
@@ -1706,7 +1795,10 @@ pub async fn list_live(
 }
 
 /// One live game's full state, for the host to resume on another device; anyone else is answered
-/// as if the game did not exist.
+/// as if the game did not exist. The row's `updated_at` comes with the answer as the state's own
+/// `updated_at` field, written over what the device stored, so the device knows its `base` for its
+/// next put; the Android app drops answer headers, so a header would never reach it. The rest of
+/// the body stays the state as stored.
 #[utoipa::path(
     get,
     path = "/api/games/live/{device_id}",
@@ -1719,7 +1811,7 @@ pub async fn get_live(
     Path(device_id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let row = sqlx::query!(
-        "SELECT host, state FROM live_games WHERE device_id = ?",
+        "SELECT host, state, updated_at FROM live_games WHERE device_id = ?",
         device_id
     )
     .fetch_optional(&state.db)
@@ -1728,14 +1820,22 @@ pub async fn get_live(
     if row.host != session.user_id {
         return Err(AppError::NotFound);
     }
-    let value =
+    let mut value =
         serde_json::from_str::<Value>(&row.state).map_err(|e| AppError::Internal(e.to_string()))?;
+    // The row's moment rides in the answer as the state's own `updated_at`, written over what the
+    // device stored: the Android app drops answer headers, so a header would never reach it. A
+    // state stored before the object check is left as it is, rather than written into.
+    if value.is_object() {
+        value["updated_at"] = json!(row.updated_at);
+    }
     Ok(Json(value))
 }
 
 /// One live game's stored state for watching: any signed-in user is answered it, the same JSON
-/// the host's read answers. A game that does not exist, or is closed, answers 404; a stalled game
-/// answers 404 to anyone who is not its host, seated in it, or an admin, as in the list.
+/// the host's read answers, with the history left out and an empty list in its place. A game that
+/// does not exist, or is closed, answers 404; a stalled game answers 404 to anyone who is not its
+/// host, seated in it, or an admin, as in the list. Who sits the game is read from its state, as
+/// the summary does.
 #[utoipa::path(
     get,
     path = "/api/games/live/{device_id}/watch",
@@ -1748,24 +1848,33 @@ pub async fn watch_live(
     Path(device_id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let row = sqlx::query!(
-        r#"SELECT lg.host AS "host!", lg.state AS state, lg.updated_at AS "updated_at!",
-                  EXISTS (SELECT 1 FROM live_game_users lgu
-                          WHERE lgu.live_game = lg.id AND lgu.user = ?) AS "seated!: bool"
+        r#"SELECT lg.host AS "host!", lg.state AS state, lg.updated_at AS "updated_at!"
            FROM live_games lg WHERE lg.device_id = ?"#,
-        session.user_id,
         device_id
     )
     .fetch_optional(&state.db)
     .await?
     .ok_or(AppError::NotFound)?;
+    let mut value =
+        serde_json::from_str::<Value>(&row.state).map_err(|e| AppError::Internal(e.to_string()))?;
+    let seated = serde_json::from_str::<LiveState>(&row.state).is_ok_and(|game| {
+        game.seats.iter().any(|s| {
+            s.who
+                .as_ref()
+                .is_some_and(|w| w.kind == "user" && w.id == session.user_id)
+        })
+    });
     // A stalled game answers only to its host, its seated users and an admin; anyone else is
     // told it does not exist, as in the list.
     let stalled = now_ms() - row.updated_at > STALL_MS;
-    if stalled && row.host != session.user_id && !row.seated && !session.is_admin {
+    if stalled && row.host != session.user_id && !seated && !session.is_admin {
         return Err(AppError::NotFound);
     }
-    let value =
-        serde_json::from_str::<Value>(&row.state).map_err(|e| AppError::Internal(e.to_string()))?;
+    // The history is left out of what watching answers: an empty list goes in its place.
+    value["history"] = json!([]);
+    // The row's moment rides in the answer as the state's own `updated_at`, as the host's read
+    // answers it, so watching answers the same JSON the host's read does.
+    value["updated_at"] = json!(row.updated_at);
     Ok(Json(value))
 }
 
@@ -1863,7 +1972,8 @@ struct FullDeck {
 /// Ends a live game from any device that may close it: the host, or an admin. The finished game is
 /// built from the state the server keeps, exactly as the device's own end builds it, kept under
 /// the live game's host and not under the one ending it, and the live game goes with its device id
-/// recorded closed. Anyone else is answered as if the game did not exist.
+/// recorded closed. Its end is the moment of the last change at the table, never before the start.
+/// Anyone else is answered as if the game did not exist.
 #[utoipa::path(
     post,
     path = "/api/games/live/{device_id}/end",
@@ -1878,7 +1988,7 @@ pub async fn end_live(
     Json(body): Json<EndBody>,
 ) -> AppResult<Json<SavedGame>> {
     let row = sqlx::query!(
-        "SELECT host, state FROM live_games WHERE device_id = ?",
+        "SELECT host, state, updated_at FROM live_games WHERE device_id = ?",
         device_id
     )
     .fetch_optional(&state.db)
@@ -1897,7 +2007,8 @@ pub async fn end_live(
         starting_life: st.starting_life,
         layout: st.layout,
         started_at: st.started_at / 1000,
-        ended_at: now(),
+        // The last change at the table, in the seconds the server keeps, never before the start.
+        ended_at: (row.updated_at / 1000).max(st.started_at / 1000),
         turns: st.turn,
         winner: body.winner,
         first_seat: Some(st.first.unwrap_or(st.active)),
@@ -1925,4 +2036,27 @@ pub async fn end_live(
     store_finished(&state, &mut finished, row.host, &session)
         .await
         .map(Json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A moment in UTC seconds; the zones are handed in, never set in the environment.
+    fn moment_utc(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> i64 {
+        jiff::civil::datetime(year, month, day, hour, minute, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .unwrap()
+            .timestamp()
+            .as_second()
+    }
+
+    #[test]
+    fn a_game_counts_in_the_month_of_the_zone_it_ends_in() {
+        // 23:30 UTC on 31 December: still December in UTC, already January in Rome.
+        let end = moment_utc(2025, 12, 31, 23, 30);
+        assert_eq!(month_key(end, &TimeZone::UTC), "2025-12");
+        let rome = TimeZone::get("Europe/Rome").unwrap();
+        assert_eq!(month_key(end, &rome), "2026-01");
+    }
 }

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE users SET last_preset_id = ?\n           WHERE id = ? AND EXISTS (SELECT 1 FROM presets WHERE id = ? AND (locked = 1 OR user_id = ?))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "6b218cdee96148caebe976260aacf060b1cb7afeb00d6f2ad31076c0e6584828"
+}

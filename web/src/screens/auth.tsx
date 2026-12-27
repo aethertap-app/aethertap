@@ -1,8 +1,10 @@
 import { useMutation } from '@tanstack/react-query'
 import { Fingerprint, KeyRound, LogIn, ShieldCheck } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { toast } from 'sonner'
 
 import { FAN_CONTENT, MotionMark, Wordmark } from '@/components/aethertap'
+import { LeaveAsk } from '@/components/app-parts'
 import { CodeField } from '@/components/code-field'
 import { Notice } from '@/components/layout'
 import { PasswordOwner, StrengthBar } from '@/components/password-strength'
@@ -11,7 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { ME, api, errorText, queryClient, signIn, signedOut, useMe, type Me, type TotpStart } from '@/lib/api'
-import { change, useApp } from '@/lib/app'
+import { change, useApp, useLeaveAsk } from '@/lib/app'
 import { openOnHome } from '@/lib/nav'
 import { passkeyCancelled, passkeysOffered, signInWithPasskey } from '@/lib/passkeys'
 import { usePasswordStrength } from '@/lib/strength'
@@ -91,6 +93,7 @@ export function SignIn() {
   const [code, setCode] = useState('')
   /** True once the answer said a two factor code is wanted; Back clears the password with it. */
   const [codeStep, setCodeStep] = useState(false)
+  const ask = useLeaveAsk(() => void change('disconnect'))
   const sign = useMutation({
     mutationFn: () => (codeStep ? signIn(username, password, code) : signIn(username, password)),
     onSuccess: (me) => {
@@ -191,15 +194,11 @@ export function SignIn() {
         </div>
       ) : null}
       {server ? (
-        <Button
-          type="button"
-          variant="link"
-          className="mx-auto flex h-11 max-w-full gap-0 text-base"
-          onClick={() => void change('disconnect')}
-        >
+        <Button type="button" variant="link" className="mx-auto flex h-11 max-w-full gap-0 text-base" onClick={ask.ask}>
           <span className="truncate">{server.replace(/^https?:\/\//, '')}</span>, change
         </Button>
       ) : null}
+      <LeaveAsk ask={ask} title="Change the server" action="Change server" />
     </Screen>
   )
 }
@@ -325,7 +324,9 @@ export function SetUpTwoFactor() {
   const leave = useMutation({
     mutationFn: () => api<Me>('/api/auth/sign-out', { method: 'POST' }),
     onSuccess: signedOut,
+    onError: (error) => toast.error(errorText(error)),
   })
+  const ask = useLeaveAsk(() => leave.mutate())
   return (
     <Screen>
       <Floating />
@@ -353,11 +354,12 @@ export function SetUpTwoFactor() {
             <ShieldCheck />
             Turn on
           </Button>
-          <Button type="button" variant="link" className="h-11 self-center text-base" onClick={() => leave.mutate()}>
+          <Button type="button" variant="link" className="h-11 self-center text-base" onClick={ask.ask}>
             Sign out
           </Button>
         </div>
       </form>
+      <LeaveAsk ask={ask} />
     </Screen>
   )
 }

@@ -1,4 +1,5 @@
 import { QueryClient, useMutation, useQuery, type QueryKey } from '@tanstack/react-query'
+import { toast } from 'sonner'
 
 import { change, inApp, native } from '@/lib/app'
 import { openOnHome } from '@/lib/nav'
@@ -28,13 +29,15 @@ export const queryClient = new QueryClient({
   },
 })
 
-/** Reads a query again once every mutation now on its way has settled. A refusal while newer
- * changes are in flight must not write its own older guess back over theirs: the cache is left to
- * their answers, and the query is read from the server after the last one ends. */
+/** Reads a query again once every change now on its way under that name has settled: the name is
+ * the mutation key the query's changes carry, so a change of another deck or print does not hold
+ * it. A refusal while newer changes are in flight must not write its own older guess back over
+ * theirs: the cache is left to their answers, and the query is read from the server after the last
+ * one ends. */
 export function refetchWhenIdle(queryKey: QueryKey) {
   let stop: (() => void) | undefined
   const check = () => {
-    if (queryClient.isMutating() > 0) return
+    if (queryClient.isMutating({ mutationKey: queryKey }) > 0) return
     stop?.()
     void queryClient.invalidateQueries({ queryKey })
   }
@@ -66,14 +69,20 @@ const NO_ANSWER = 599
  * change is given to it by hand; with the server out of reach it is kept on the device when it can be,
  * and answers as the server would have. */
 async function askApp(path: string, { method = 'GET', body, wait = true }: ApiInit): Promise<Response> {
-  const text = body === undefined ? null : JSON.stringify(body)
+  // The moment is taken before the first try, and a new deck is sent under it as a key: when the
+  // answer is lost the change waits under the same key, and the server makes the deck once.
+  const at = Date.now()
+  const sentBody =
+    method === 'POST' && path === '/api/decks' && typeof body === 'object' && body !== null
+      ? { ...body, made_key: at }
+      : body
+  const text = sentBody === undefined ? null : JSON.stringify(sentBody)
   const sent = await native<{ reached: boolean; status: number; body: string | null }>('call', {
     method,
     path,
     body: text,
   })
   if (sent.reached) return new Response(sent.body || null, { status: sent.status })
-  const at = Date.now()
   const kept = async (asked: string) => {
     const answer = await native<{ body: string | null }>('kept', { path: asked })
     return answer.body === null ? null : (JSON.parse(answer.body) as unknown)
@@ -106,10 +115,7 @@ export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
           credentials: 'same-origin',
         })
   if (response.status === NO_ANSWER) throw new NoAnswer(await response.text())
-  if (response.status === 401 && path !== '/api/auth/sign-in') {
-    queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== ME[0] })
-    await queryClient.invalidateQueries({ queryKey: ME })
-  }
+  if (response.status === 401 && path !== '/api/auth/sign-in') await sessionEnded()
   if (!response.ok) {
     let message = 'Request failed'
     try {
@@ -128,9 +134,11 @@ export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
  * has two factor on (the first answer asks for it). An unknown name and a wrong password read the
  * same. */
 export function signIn(username: string, password: string, code?: string) {
+  // A phone keyboard's space after a picked name must not make a right password read as wrong.
+  const name = username.trim()
   return api<Me>('/api/auth/sign-in', {
     method: 'POST',
-    body: code === undefined ? { username, password } : { username, password, code },
+    body: code === undefined ? { username: name, password } : { username: name, password, code },
   })
 }
 
@@ -147,10 +155,18 @@ export function signedOut(me: Me) {
   queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== ME[0] })
 }
 
+/** When the session ended by itself, behind the page: nothing the last user had loaded is left for
+ * the next one, and the page asks again who is signed in, which shows the sign-in screen. */
+export function sessionEnded() {
+  queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== ME[0] })
+  return queryClient.invalidateQueries({ queryKey: ME })
+}
+
 export function useSignOut() {
   return useMutation({
     mutationFn: () => api<Me>('/api/auth/sign-out', { method: 'POST' }),
     onSuccess: signedOut,
+    onError: (error) => toast.error(errorText(error)),
   })
 }
 
@@ -171,7 +187,11 @@ export function useDevices() {
 /** The words a failure shows, from one place. */
 export function errorText(error: unknown): string {
   if (error instanceof ApiError) return error.message
-  return error instanceof NoAnswer && error.reason ? `${UNREACHED}: ${error.reason}` : UNREACHED
+  if (error instanceof NoAnswer) return error.reason ? `${UNREACHED}: ${error.reason}` : UNREACHED
+  // A fetch that never went out is a TypeError, and reads as the server out of reach; a failure
+  // with words of its own, a browser's refusal of a passkey for one, shows them.
+  if (error instanceof Error && error.message && !(error instanceof TypeError)) return error.message
+  return UNREACHED
 }
 
 export interface Me {
@@ -183,6 +203,8 @@ export interface Me {
   /** This server requires two factor and the user has none yet: nothing else opens until it is set
    * up. */
   must_set_totp: boolean
+  /** The signed in user's number; null when signed out, as the name is. */
+  id: number | null
   /** The signed in user's name; null when signed out. */
   username: string | null
   is_admin: boolean
@@ -323,7 +345,6 @@ export interface Sheet {
 export interface Preset {
   id: number
   name: string
-  used_at: number
   sheet: Sheet
   /** The built-in layout: never saved over, renamed or deleted. */
   locked: boolean

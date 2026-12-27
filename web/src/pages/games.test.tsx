@@ -35,15 +35,23 @@ function stubStorage(): Map<string, string> {
     getItem: (k: string) => store.get(k) ?? null,
     setItem: (k: string, v: string) => void store.set(k, String(v)),
     removeItem: (k: string) => void store.delete(k),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size
+    },
   })
   return store
 }
+
+/** The user's id, as the stored games are kept by it. */
+const dana = 1
 
 const me: Me = {
   signed_in: true,
   needs_code: false,
   must_change_password: false,
   must_set_totp: false,
+  id: dana,
   username: 'dana',
   is_admin: true,
   must_choose_name: false,
@@ -56,7 +64,7 @@ const twoSeats = [
     name: 'dana',
     colour: 'slate' as const,
     art: '/img/mpc/drive-one?w=600',
-    deck: { id: 7, name: 'Partner decks', commander: 'Urza and Lorthos' },
+    deck: { id: 7, name: 'Partner decks' },
     commanders: ['Urza, Lord High Artificer', 'Lorthos, the Tidemaker'],
   },
   {
@@ -130,10 +138,10 @@ describe('the Games page and its tabs', () => {
 describe('starting a game', () => {
   it('Start game builds the game and stores it on the device', () => {
     stubStorage()
-    // What the Start button does: the game from the form, saved under the user's name.
+    // What the Start button does: the game from the form, stored at its own key beside the others.
     const game = newGame('commander', 40, 'four-ends', twoSeats, 1_764_000_000_000)
-    saveGame('dana', game)
-    const loaded = loadGame('dana')
+    saveGame(dana, game)
+    const loaded = loadGame(dana, game.id)
     expect(loaded).not.toBeNull()
     expect(loaded?.id).toBe(game.id)
     expect(loaded?.format).toBe('commander')
@@ -150,10 +158,11 @@ describe('starting a game', () => {
   })
   it('clears the device\u2019s game for good', () => {
     const store = stubStorage()
-    saveGame('dana', newGame('standard', 20, 'two-facing', twoSeats, 1_764_000_000_000))
-    clearGame('dana')
-    expect(store.has('aethertap:game:dana')).toBe(false)
-    expect(loadGame('dana')).toBeNull()
+    const game = newGame('standard', 20, 'two-facing', twoSeats, 1_764_000_000_000)
+    saveGame(dana, game)
+    clearGame(dana, game.id)
+    expect(store.has(`aethertap:game:${dana}:${game.id}`)).toBe(false)
+    expect(loadGame(dana, game.id)).toBeNull()
   })
 })
 
@@ -205,7 +214,7 @@ describe('the line about games waiting to be saved', () => {
   })
   it('stands on the page itself once the device holds a waiting game', () => {
     stubStorage()
-    saveUnsent('dana', [unsentGame])
+    saveUnsent(dana, [unsentGame])
     const html = renderGames()
     expect(html).toContain('1 game waiting to be saved on the server')
     expect(html).toContain('>Save now<')

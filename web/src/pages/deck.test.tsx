@@ -42,6 +42,7 @@ const me: Me = {
   needs_code: false,
   must_change_password: false,
   must_set_totp: false,
+  id: 1,
   username: 'dana',
   is_admin: false,
   must_choose_name: false,
@@ -109,6 +110,17 @@ describe('the deck page', () => {
     expect(html).toContain('max-md:min-h-11')
     // The three-button switch is gone: an unselected option is no longer in the markup.
     expect(html).not.toContain('>Standard<')
+  })
+})
+describe('a line the import did not match', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  it('has a named Dismiss whose tap reaches it on a phone', () => {
+    const html = renderDeck(undefined, {
+      deck: { ...deck, misses: [{ id: 2, line: '1 Not A Real Card', reason: 'No card named Not A Real Card' }] },
+    })
+    expect(html).toContain('Not matched')
+    expect(html).toContain('1 Not A Real Card')
+    expect(html).toContain('aria-label="Dismiss 1 Not A Real Card"')
   })
 })
 describe('the deck record line', () => {

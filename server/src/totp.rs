@@ -215,14 +215,33 @@ pub async fn start(
         .fetch_optional(&state.db)
         .await?
         .ok_or(AppError::Unauthorized)?;
-    let secret_b32 = base32_encode(&new_secret());
-    sqlx::query!(
-        "UPDATE users SET totp_pending = ? WHERE id = ?",
-        secret_b32,
-        session.user_id
-    )
-    .execute(&state.db)
-    .await?;
+    // A required setup that is opened again keeps its key: a code scanned into the app belongs to
+    // the pending secret, and a fresh one would refuse it. A setup by choice makes a fresh key.
+    let required = settings::load(&state.db).await?;
+    let pending = if required.get(Setting::RequireTotp.key()) == Some(&Value::Bool(true)) {
+        sqlx::query_scalar!(
+            "SELECT totp_pending FROM users WHERE id = ?",
+            session.user_id
+        )
+        .fetch_optional(&state.db)
+        .await?
+        .flatten()
+    } else {
+        None
+    };
+    let secret_b32 = if let Some(secret) = pending {
+        secret
+    } else {
+        let secret = base32_encode(&new_secret());
+        sqlx::query!(
+            "UPDATE users SET totp_pending = ? WHERE id = ?",
+            secret,
+            session.user_id
+        )
+        .execute(&state.db)
+        .await?;
+        secret
+    };
     let uri = otpauth_uri(&username, &secret_b32);
     let qr_svg = qr_svg(&uri)?;
     Ok(Json(StartResponse {
@@ -385,5 +404,136 @@ mod tests {
             "otpauth://totp/Aethertap:ada?secret=JBSWY3DP&issuer=Aethertap&algorithm=SHA1&digits=6&period=30"
         );
         assert_eq!(percent_encode("a b+c"), "a%20b%2Bc");
+    }
+
+    /// The setup route on a fresh install: a required setup keeps its key across a reload, and a
+    /// setup by choice makes a fresh one.
+    mod routes {
+        use std::net::SocketAddr;
+
+        use argon2::Argon2;
+        use argon2::password_hash::PasswordHasher;
+        use argon2::password_hash::phc::PasswordHash;
+        use axum::body::Body;
+        use axum::extract::connect_info::MockConnectInfo;
+        use axum::http::{Method, Request, StatusCode, header};
+        use http_body_util::BodyExt;
+        use serde_json::{Value, json};
+        use tempfile::TempDir;
+        use tower::ServiceExt;
+
+        use crate::http;
+        use crate::identity::CSRF_HEADER;
+
+        struct Instance {
+            _dir: TempDir,
+            password: String,
+            state: crate::AppState,
+        }
+        impl Instance {
+            /// A fresh install whose admin account has a password of its own.
+            async fn new() -> Self {
+                let dir = TempDir::new().unwrap();
+                let state = crate::start(dir.path()).await.unwrap();
+                let password = super::super::base32_encode(&super::super::new_secret());
+                let hash: PasswordHash = Argon2::default()
+                    .hash_password(password.as_bytes())
+                    .unwrap();
+                sqlx::query("UPDATE users SET password_hash = ?, must_change = ? WHERE id = 1")
+                    .bind(hash.to_string())
+                    .bind(0i64)
+                    .execute(&state.db)
+                    .await
+                    .unwrap();
+                Self {
+                    _dir: dir,
+                    password,
+                    state,
+                }
+            }
+            async fn send(&self, req: Request<Body>) -> axum::response::Response {
+                http::app(self.state.clone())
+                    .layer(MockConnectInfo(SocketAddr::from(([10, 0, 0, 9], 4000))))
+                    .oneshot(req)
+                    .await
+                    .unwrap()
+            }
+            async fn sign_in(&self) -> String {
+                let body = json!({ "username": "admin", "password": self.password }).to_string();
+                let res = self
+                    .send(write(Method::POST, "/api/auth/sign-in", &body))
+                    .await;
+                assert_eq!(res.status(), StatusCode::OK);
+                cookie_of(&res)
+            }
+            /// Sets the server's rule that every user must have two factor.
+            async fn require_totp(&self, on: bool) {
+                sqlx::query("INSERT INTO settings (key, value) VALUES ('require_totp', ?)")
+                    .bind(if on { "true" } else { "false" })
+                    .execute(&self.state.db)
+                    .await
+                    .unwrap();
+            }
+            /// One look at the setup key, answered with its JSON.
+            async fn start_setup(&self, cookie: &str, body: &Value) -> Value {
+                let res = self
+                    .send(with_cookie(
+                        write(Method::POST, "/api/auth/totp/start", &body.to_string()),
+                        cookie,
+                    ))
+                    .await;
+                assert_eq!(res.status(), StatusCode::OK);
+                serde_json::from_str(&text(res).await).unwrap()
+            }
+        }
+
+        fn write(method: Method, path: &str, body: &str) -> Request<Body> {
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header(CSRF_HEADER, "1")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_owned()))
+                .unwrap()
+        }
+        fn with_cookie(mut req: Request<Body>, cookie: &str) -> Request<Body> {
+            req.headers_mut()
+                .insert(header::COOKIE, cookie.parse().unwrap());
+            req
+        }
+        fn cookie_of(res: &axum::response::Response) -> String {
+            let set = res
+                .headers()
+                .get(header::SET_COOKIE)
+                .expect("a session cookie")
+                .to_str()
+                .unwrap();
+            set.split(';').next().unwrap().to_owned()
+        }
+        async fn text(res: axum::response::Response) -> String {
+            String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_required_setup_keeps_its_key_across_a_reload() {
+            let instance = Instance::new().await;
+            instance.require_totp(true).await;
+            // The sign in holds the session for the setup, so no password is asked again; opening
+            // the setup twice, as a reload does, answers the same key both times.
+            let cookie = instance.sign_in().await;
+            let first = instance.start_setup(&cookie, &json!({})).await;
+            let second = instance.start_setup(&cookie, &json!({})).await;
+            assert_eq!(first, second);
+        }
+
+        #[tokio::test]
+        async fn a_setup_by_choice_makes_a_fresh_key_each_time() {
+            let instance = Instance::new().await;
+            let cookie = instance.sign_in().await;
+            let body = json!({ "password": instance.password });
+            let first = instance.start_setup(&cookie, &body).await;
+            let second = instance.start_setup(&cookie, &body).await;
+            assert_ne!(first["secret"], second["secret"]);
+        }
     }
 }

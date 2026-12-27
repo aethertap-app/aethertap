@@ -17,7 +17,6 @@ const edges = (change: Partial<ScreenEdges>): ScreenEdges => ({
   top: 50,
   bottom: 24,
   keyboard: false,
-  hole: null,
   ...change,
 })
 
@@ -88,34 +87,6 @@ describe('the edges of the screen', () => {
     writeEdges(edges({ keyboard: true }))
     writeEdges(edges({ keyboard: false }))
     expect(page.attrs.has('data-keyboard')).toBe(false)
-  })
-
-  it('puts the title beside a hole on the right', () => {
-    const page = root()
-    writeEdges(edges({ hole: { left: 200, right: 360 } }))
-    expect(page.style.get('--title-start')).toBe('0px')
-    expect(page.style.get('--title-end')).toBe('192px')
-  })
-
-  it('takes a hole starting at 160 as the right side', () => {
-    const page = root()
-    writeEdges(edges({ hole: { left: 160, right: 320 } }))
-    expect(page.style.get('--title-start')).toBe('0px')
-    expect(page.style.get('--title-end')).toBe('152px')
-  })
-
-  it('puts the title beside a hole further left', () => {
-    const page = root()
-    writeEdges(edges({ hole: { left: 40, right: 200 } }))
-    expect(page.style.get('--title-start')).toBe('208px')
-    expect(page.style.get('--title-end')).toBe('100vw')
-  })
-
-  it('leaves the whole width for a title with no hole', () => {
-    const page = root()
-    writeEdges(edges({ hole: null }))
-    expect(page.style.get('--title-start')).toBe('0px')
-    expect(page.style.get('--title-end')).toBe('100vw')
   })
 
   it('leaves the page alone without edges', () => {

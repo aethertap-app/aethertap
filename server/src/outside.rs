@@ -22,14 +22,16 @@ pub enum Source {
     MpcAutofill,
     CommanderSpellbook,
     MtgJson,
+    GitHub,
 }
 
 impl Source {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Scryfall,
         Self::MpcAutofill,
         Self::CommanderSpellbook,
         Self::MtgJson,
+        Self::GitHub,
     ];
 
     pub const fn key(self) -> &'static str {
@@ -38,6 +40,7 @@ impl Source {
             Self::MpcAutofill => "mpc-autofill",
             Self::CommanderSpellbook => "commander-spellbook",
             Self::MtgJson => "mtgjson",
+            Self::GitHub => "github",
         }
     }
 
@@ -47,6 +50,7 @@ impl Source {
             Self::MpcAutofill => "MPC Autofill",
             Self::CommanderSpellbook => "Commander Spellbook",
             Self::MtgJson => "MTGJSON",
+            Self::GitHub => "GitHub",
         }
     }
 
@@ -59,8 +63,9 @@ impl Source {
             // Scryfall asked to slow down; a margin keeps it under.
             Self::Scryfall => Duration::from_millis(650),
             // MPC Autofill, Commander Spellbook and MTGJSON publish no limit; at two a second
-            // MPC Autofill asked to slow down, so all keep to one a second.
-            Self::MpcAutofill | Self::CommanderSpellbook | Self::MtgJson => {
+            // MPC Autofill asked to slow down, so all keep to one a second. GitHub publishes a
+            // rate far lower than one a second, and is paced the same.
+            Self::MpcAutofill | Self::CommanderSpellbook | Self::MtgJson | Self::GitHub => {
                 Duration::from_millis(1000)
             }
         }
@@ -72,6 +77,7 @@ impl Source {
             Self::MpcAutofill => 1,
             Self::CommanderSpellbook => 2,
             Self::MtgJson => 3,
+            Self::GitHub => 4,
         }
     }
 }
@@ -84,6 +90,8 @@ const WAIT_OUT: i64 = 60;
 const KEEP_STALE: i64 = 10 * DAY;
 /// The most read of one answer, data or picture; a longer one is refused.
 pub const ANSWER_CAP: usize = 64 * 1024 * 1024;
+/// The room all kept answers may take together; past it, the oldest go.
+pub const STORE_CAP: usize = 300 * 1024 * 1024;
 
 /// Why an answer's body was not read whole.
 #[derive(Debug)]
@@ -153,7 +161,7 @@ impl Request {
         }
     }
 
-    fn cache_key(&self) -> String {
+    pub(crate) fn cache_key(&self) -> String {
         let mut h = Sha256::new();
         h.update(self.method.as_str());
         h.update(b" ");
@@ -221,15 +229,36 @@ impl Outside {
         }
     }
 
+    /// An answer asked for now, whatever the store holds: the kept answer is never read, and a
+    /// failed ask is not answered from it either. For work that must see what the service answers
+    /// today rather than an answer the store kept for up to its lifetime, such as a deck's refresh,
+    /// which re-asks for card data a week old and must not save the store's older answer as new.
+    pub async fn json_now(&self, req: Request) -> AppResult<Value> {
+        let key = req.cache_key();
+        self.fetch_and_keep(&req, &key).await
+    }
+
     /// Deletes the answers that went out of date more than ten days ago. Until then one still
-    /// stands in when its service cannot be reached.
-    pub async fn tidy(&self) {
+    /// stands in when its service cannot be reached. Past the date rule the room rule goes: the
+    /// newest answers stand until `cap` bytes are used, and the oldest go past it, so the store
+    /// cannot grow without end and a backup does not carry all of it.
+    pub async fn tidy(&self, cap: usize) {
         let cutoff = now() - KEEP_STALE;
         if let Err(e) = sqlx::query!("DELETE FROM outside_cache WHERE expires_at < ?", cutoff)
             .execute(&self.db)
             .await
         {
             tracing::warn!("old answers were not deleted: {e}");
+        }
+        let cap = i64::try_from(cap).unwrap_or(i64::MAX);
+        if let Err(e) = sqlx::query!(
+            "DELETE FROM outside_cache WHERE rowid IN (SELECT rowid FROM (SELECT rowid, SUM(OCTET_LENGTH(body)) OVER (ORDER BY expires_at DESC, rowid) AS total FROM outside_cache) WHERE total > ?)",
+            cap
+        )
+        .execute(&self.db)
+        .await
+        {
+            tracing::warn!("answers past the cap were not deleted: {e}");
         }
     }
 
@@ -290,41 +319,50 @@ impl Outside {
     }
 
     async fn send_once(&self, req: &Request) -> AppResult<String> {
-        self.check_pause(req.source).await?;
-        self.wait_turn(req.source).await;
-        let mut builder = self
-            .client
-            .request(req.method.clone(), &req.url)
-            .header(header::ACCEPT, "application/json");
-        if let Some(body) = &req.body {
-            builder = builder.json(body);
-        }
-        let mut response = builder
-            .send()
-            .await
-            .map_err(|e| faulty(req.source, &e.to_string()))?;
-        let status = response.status();
-        if status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::SERVICE_UNAVAILABLE {
-            let wait = retry_after(response.headers());
-            if status == StatusCode::TOO_MANY_REQUESTS || wait.is_some() {
-                return Err(self.pause(req.source, wait.unwrap_or(DEFAULT_PAUSE)).await);
+        loop {
+            self.check_pause(req.source).await?;
+            self.wait_turn(req.source).await;
+            // The turn may have come while a pause was stored for the source: the pause is
+            // looked for again, and the start of this call is gone back to when one stands,
+            // so no request goes out inside a pause.
+            if self.pause_stands(req.source).await? {
+                continue;
             }
+            let mut builder = self
+                .client
+                .request(req.method.clone(), &req.url)
+                .header(header::ACCEPT, "application/json");
+            if let Some(body) = &req.body {
+                builder = builder.json(body);
+            }
+            let mut response = builder
+                .send()
+                .await
+                .map_err(|e| faulty(req.source, &e.to_string()))?;
+            let status = response.status();
+            if status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::SERVICE_UNAVAILABLE
+            {
+                let wait = retry_after(response.headers());
+                if status == StatusCode::TOO_MANY_REQUESTS || wait.is_some() {
+                    return Err(self.pause(req.source, wait.unwrap_or(DEFAULT_PAUSE)).await);
+                }
+            }
+            let bytes = read_capped(&mut response, ANSWER_CAP)
+                .await
+                .map_err(|e| match e {
+                    Unread::TooLarge => faulty(req.source, "the answer is too large"),
+                    Unread::Failed(e) => faulty(req.source, &e.to_string()),
+                })?;
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            if !status.is_success() {
+                return Err(AppError::Outside {
+                    service: req.source.label(),
+                    status: status.as_u16(),
+                    detail: detail(&text),
+                });
+            }
+            return Ok(text);
         }
-        let bytes = read_capped(&mut response, ANSWER_CAP)
-            .await
-            .map_err(|e| match e {
-                Unread::TooLarge => faulty(req.source, "the answer is too large"),
-                Unread::Failed(e) => faulty(req.source, &e.to_string()),
-            })?;
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        if !status.is_success() {
-            return Err(AppError::Outside {
-                service: req.source.label(),
-                status: status.as_u16(),
-                detail: detail(&text),
-            });
-        }
-        Ok(text)
     }
 
     async fn wait_turn(&self, source: Source) {
@@ -357,12 +395,23 @@ impl Outside {
         }
     }
 
+    /// Whether a pause stands for this source right now.
+    async fn pause_stands(&self, source: Source) -> AppResult<bool> {
+        let key = source.key();
+        let until = sqlx::query_scalar!("SELECT until FROM source_pauses WHERE source = ?", key)
+            .fetch_optional(&self.db)
+            .await?;
+        Ok(until.is_some_and(|until| until > now()))
+    }
+
     async fn pause(&self, source: Source, secs: i64) -> AppError {
         let key = source.key();
         let until = now() + secs;
+        // A pause made meanwhile that reaches further out is kept: a late "30 s" must not
+        // shorten an earlier "600 s".
         let stored = sqlx::query!(
             "INSERT INTO source_pauses (source, until) VALUES (?, ?)
-             ON CONFLICT (source) DO UPDATE SET until = excluded.until",
+             ON CONFLICT (source) DO UPDATE SET until = MAX(until, excluded.until)",
             key,
             until
         )
@@ -470,12 +519,182 @@ mod tests {
                 .await
                 .unwrap();
         }
-        state.outside.tidy().await;
+        state.outside.tidy(usize::MAX).await;
         let left: Vec<String> = sqlx::query_scalar("SELECT key FROM outside_cache ORDER BY key")
             .fetch_all(&state.db)
             .await
             .unwrap();
         assert_eq!(left, ["fresh", "stale"]);
+    }
+
+    #[tokio::test]
+    async fn answers_past_the_room_go_oldest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::start(dir.path()).await.unwrap();
+        // Three answers of a hundred bytes each, the newest standing the longest.
+        for (key, expires) in [
+            ("newest", now() + 3 * DAY),
+            ("middle", now() + 2 * DAY),
+            ("oldest", now() + DAY),
+        ] {
+            sqlx::query("INSERT INTO outside_cache (source, key, body, fetched_at, expires_at) VALUES ('scryfall', ?, ?, 1, ?)")
+                .bind(key)
+                .bind("x".repeat(100))
+                .bind(expires)
+                .execute(&state.db)
+                .await
+                .unwrap();
+        }
+        // A room big enough for all three leaves every one of them.
+        state.outside.tidy(1000).await;
+        let left: Vec<String> = sqlx::query_scalar("SELECT key FROM outside_cache ORDER BY key")
+            .fetch_all(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(left, ["middle", "newest", "oldest"]);
+        // A small room: the oldest, past the room, goes; the newest two stand.
+        state.outside.tidy(250).await;
+        let left: Vec<String> = sqlx::query_scalar("SELECT key FROM outside_cache ORDER BY key")
+            .fetch_all(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(left, ["middle", "newest"]);
+    }
+
+    #[tokio::test]
+    async fn a_call_waiting_its_turn_is_not_sent_during_a_pause() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // A small local server that answers every request, keeping the time of each.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let times = Arc::new(Mutex::new(Vec::<Instant>::new()));
+        tokio::spawn({
+            let asked = Arc::clone(&asked);
+            let times = Arc::clone(&times);
+            async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let (asked, times) = (Arc::clone(&asked), Arc::clone(&times));
+                    tokio::spawn(async move {
+                        let mut asked_buf = [0; 1024];
+                        let _ = stream.read(&mut asked_buf).await;
+                        asked.fetch_add(1, Ordering::Relaxed);
+                        times.lock().unwrap().push(Instant::now());
+                        let head =
+                            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(head.as_bytes()).await;
+                        let _ = stream.write_all(b"{}").await;
+                    });
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(dir.path()).await.unwrap();
+        let outside = Outside::new(db).unwrap();
+        // Occupy the slot, so the caller below waits its turn.
+        outside.wait_turn(Source::Scryfall).await;
+        let req = Request::get(
+            Source::Scryfall,
+            format!("http://{at}/x"),
+            Duration::from_secs(60),
+        );
+        let this = outside.clone();
+        let caller = tokio::spawn(async move { this.send_once(&req).await });
+        // The caller is in its wait when a pause of two seconds is stored for the source.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let paused_at = Instant::now();
+        let _ = outside.pause(Source::Scryfall, 2).await;
+        let out = caller.await.unwrap();
+        assert!(out.is_ok(), "{out:?}");
+        // Nothing was sent during the pause: the one request came at least a second after it.
+        let times = times.lock().unwrap();
+        assert_eq!(times.len(), 1);
+        assert!(
+            times[0] >= paused_at + Duration::from_secs(1),
+            "a request went out during the pause"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_pause_is_honoured_and_a_failed_refresh_returns_the_answer_that_stands() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // A small local server: the first request is answered 429 with Retry-After: 2, the
+        // second 500, and the time of each is kept.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let times = Arc::new(Mutex::new(Vec::<Instant>::new()));
+        tokio::spawn({
+            let asked = Arc::clone(&asked);
+            let times = Arc::clone(&times);
+            async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let (asked, times) = (Arc::clone(&asked), Arc::clone(&times));
+                    tokio::spawn(async move {
+                        let mut asked_buf = [0; 1024];
+                        let _ = stream.read(&mut asked_buf).await;
+                        let n = asked.fetch_add(1, Ordering::Relaxed);
+                        times.lock().unwrap().push(Instant::now());
+                        let head = if n == 0 {
+                            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        } else {
+                            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        };
+                        let _ = stream.write_all(head.as_bytes()).await;
+                    });
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::start(dir.path()).await.unwrap();
+        // An answer of its own that has gone out of date: a failed refresh must leave it
+        // standing.
+        let url = format!("http://{at}/x");
+        let lifetime = Duration::from_secs(60);
+        let key = Request::get(Source::Scryfall, url.clone(), lifetime).cache_key();
+        sqlx::query("INSERT INTO outside_cache (source, key, body, fetched_at, expires_at) VALUES ('scryfall', ?, '{\"kept\": true}', 1, 1)")
+            .bind(&key)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        // A page takes the stale answer at once and refreshes behind it.
+        let got = state
+            .outside
+            .json(
+                Request::get(Source::Scryfall, url, lifetime),
+                Freshness::Page,
+            )
+            .await
+            .unwrap();
+        assert_eq!(got, serde_json::json!({"kept": true}));
+        // The refresh waits out the pause and then fails: the two requests are more than a
+        // second apart, nothing goes out inside the pause.
+        for _ in 0..400 {
+            if asked.load(Ordering::Relaxed) >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        {
+            let times = times.lock().unwrap();
+            assert_eq!(times.len(), 2, "the refresh never ran");
+            assert!(
+                times[1] - times[0] >= Duration::from_secs(1),
+                "a request went out inside the pause"
+            );
+        }
+        // The failed refresh changed nothing: the answer that stands is still the kept one.
+        let row: (String, i64) = sqlx::query_as(
+            "SELECT body, expires_at FROM outside_cache WHERE source = 'scryfall' AND key = ?",
+        )
+        .bind(&key)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        assert_eq!(row.0, "{\"kept\": true}");
+        assert_eq!(row.1, 1);
     }
 
     #[test]

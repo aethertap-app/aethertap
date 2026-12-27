@@ -5,11 +5,14 @@
 import { ChevronDown, FileDown, Monitor, Printer, X } from 'lucide-react'
 import { useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router'
+import { toast } from 'sonner'
 
+import { Loading } from '@/components/aethertap'
 import { Box, Tip } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { errorText } from '@/lib/api'
 import { useDecks } from '@/lib/decks'
 import { canExport } from '@/lib/exporting'
 import {
@@ -48,7 +51,12 @@ export function PrintQueuePanel({ brief = false }: { brief?: boolean }) {
   )
   return (
     <Box title="Print queue" icon={Printer} count={queued.length}>
-      {queued.length === 0 ? (
+      {queue.isError ? (
+        <p className="p-4 text-sm text-ink-faint">{errorText(queue.error)}</p>
+      ) : queue.data === undefined ? (
+        // While it is read, the panel does not say the queue is empty: prints may be waiting.
+        <Loading size="panel" label="Reading the queue" />
+      ) : queued.length === 0 ? (
         <p className="p-4 text-sm text-ink-faint">Nothing in the queue. Add a print from its page.</p>
       ) : (
         <ul className="divide-y divide-line">{shown.map(row)}</ul>
@@ -82,10 +90,16 @@ export function PrintQueuePanel({ brief = false }: { brief?: boolean }) {
               variant="outline"
               className="w-full pointer-coarse:min-h-11"
               busy={run?.active}
-              failed={Boolean(run && Object.keys(run.stopped).length)}
+              // A run that ended with prints left, a cancel among them or one it could not read,
+              // never says Exported: nothing says the files were saved.
+              failed={run !== null && run.done < run.total}
               busyLabel="Exporting…"
               doneLabel="Exported"
-              onClick={() => void exportPrints(queued, true)}
+              onClick={() => {
+                // The queue could not be read: the run stops and the owner is told, rather than
+                // the error going unhandled.
+                void exportPrints(queued, true).catch((error) => toast.error(errorText(error)))
+              }}
             >
               <FileDown />
               Export queue
@@ -216,11 +230,12 @@ export function DesktopOnly() {
   )
 }
 
-/** Why an export stopped. "No art to print for: a, b" lists each card on its own line, the lines
- * rising in 70 ms apart (Export stopped): no shake, no red flash. */
+/** Why an export stopped. "No art to print for: a; b" lists each card on its own line, the lines
+ * rising in 70 ms apart (Export stopped): no shake, no red flash. The names are cut apart at "; ",
+ * which no card name holds. */
 export function StoppedReason({ text, className }: { text: string; className?: string }) {
   const [head, list] = text.split(/:\s(.+)/s)
-  const names = list ? list.split(', ') : []
+  const names = list ? list.split('; ') : []
   return (
     <span className={`block text-bad ${className ?? ''}`}>
       <span className="rise block">{names.length ? `${head}:` : text}</span>

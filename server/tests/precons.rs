@@ -1,6 +1,7 @@
 //! Preconstructed decks from MTGJSON: the list, and the making of one as a deck of the signed-in
 //! user. No test reaches MTGJSON or Scryfall: their answers stand in the outside cache under the
 //! keys the handlers fetch with.
+mod common;
 use std::net::SocketAddr;
 
 use aethertap::identity::CSRF_HEADER;
@@ -20,7 +21,6 @@ use sqlx::Row;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-const PASSWORD: &str = "correct horse battery";
 const DECKLIST: &str = "https://mtgjson.com/api/v5/DeckList.json";
 const COLLECTION: &str = "https://api.scryfall.com/cards/collection";
 
@@ -46,14 +46,16 @@ fn cache_key(method: &str, url: &str, body: Option<&Value>) -> String {
 struct Instance {
     _dir: TempDir,
     state: AppState,
+    password: String,
 }
 impl Instance {
-    /// A fresh install whose admin account has `PASSWORD`.
+    /// A fresh install whose admin account has a random password.
     async fn new() -> Self {
         let dir = TempDir::new().unwrap();
         let state = aethertap::start(dir.path()).await.unwrap();
+        let password = common::password();
         let hash: PasswordHash = Argon2::default()
-            .hash_password(PASSWORD.as_bytes())
+            .hash_password(password.as_bytes())
             .unwrap();
         sqlx::query("UPDATE users SET password_hash = ?, must_change = ? WHERE id = 1")
             .bind(hash.to_string())
@@ -61,7 +63,11 @@ impl Instance {
             .execute(&state.db)
             .await
             .unwrap();
-        Self { _dir: dir, state }
+        Self {
+            _dir: dir,
+            state,
+            password,
+        }
     }
     fn router(&self) -> Router {
         http::app(self.state.clone())
@@ -71,7 +77,7 @@ impl Instance {
         self.router().oneshot(req).await.unwrap()
     }
     async fn sign_in(&self) -> String {
-        let body = format!(r#"{{"username":"admin","password":"{PASSWORD}"}}"#);
+        let body = format!(r#"{{"username":"admin","password":"{}"}}"#, self.password);
         let res = self
             .send(write(Method::POST, "/api/auth/sign-in", &body))
             .await;

@@ -147,7 +147,9 @@ function Stories({ news }: { news: News }) {
       ) : null}
       {lead ? (
         <>
-          <Lead story={lead} onOpen={() => go(lead.id)} />
+          {/* The key gives the lead its own picture each time: one that failed must not hide the
+              next story's. */}
+          <Lead key={lead.id} story={lead} onOpen={() => go(lead.id)} />
           <ul className="divide-y divide-line">
             {shown.map((s) => (
               <li key={s.id}>

@@ -10,7 +10,6 @@ const deck = (id: number, user: number, username: string, name: string): GameDec
   deck_id: id,
   name,
   format: 'commander',
-  commander: 'Krenko',
   commanders: ['Krenko'],
   art: null,
 })

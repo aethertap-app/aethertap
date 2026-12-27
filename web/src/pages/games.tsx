@@ -316,9 +316,9 @@ interface Unsent extends UnsentResult {
  * at once by Save now. A game the server refuses is dropped, and the page says why. */
 function useUnsent(): Unsent {
   const me = useMe()
-  const username = me.data?.username ?? ''
+  const userId = me.data?.id ?? null
   const [result, setResult] = useState<UnsentResult>(() => ({
-    waiting: username ? loadUnsent(username).length : 0,
+    waiting: userId !== null ? loadUnsent(userId).length : 0,
     refused: 0,
     message: null,
   }))
@@ -328,14 +328,15 @@ function useUnsent(): Unsent {
    * list as the list stands when its send ends, so none finished meanwhile elsewhere is lost. It
    * changes no state itself, so the page can try it on opening. */
   const send = useCallback(async (): Promise<UnsentResult> => {
-    const pass = await sendWaiting(username, (game) => api('/api/games', { method: 'POST', body: game }))
+    if (userId === null) return { waiting: 0, refused: 0, message: null }
+    const pass = await sendWaiting(userId, (game) => api('/api/games', { method: 'POST', body: game }))
     if (pass.sent > 0) for (const queryKey of [GAMES, GAME_STATS]) void queryClient.invalidateQueries({ queryKey })
     return { waiting: pass.waiting, refused: pass.refused, message: pass.message }
-  }, [username])
+  }, [userId])
   // Try once each time the page opens, and only when a game is actually waiting.
   useEffect(() => {
-    if (username && loadUnsent(username).length > 0) void send().then(setResult)
-  }, [send, username])
+    if (userId !== null && loadUnsent(userId).length > 0) void send().then(setResult)
+  }, [send, userId])
   const save = () => {
     if (saving) return
     setSaving(true)

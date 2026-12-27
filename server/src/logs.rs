@@ -3,7 +3,9 @@
 use std::io::{self, Write};
 use std::sync::{OnceLock, RwLock};
 
+use jiff::tz::TimeZone;
 use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::fmt::time::FormatTime;
 
 const MASK: &str = "[redacted]";
 
@@ -87,14 +89,33 @@ impl Drop for LineWriter {
     }
 }
 
+/// The log's clock: the moment in the zone the server started with, in the shape the default's
+/// own has, with the zone's offset in place of `Z`.
+struct Zoned(TimeZone);
+
+impl Zoned {
+    fn text(&self, at: jiff::Timestamp) -> String {
+        at.to_zoned_datetime(self.0.clone())
+            .strftime("%Y-%m-%dT%H:%M:%S%.6f%:z")
+            .to_string()
+    }
+}
+
+impl FormatTime for Zoned {
+    fn format_time(&self, w: &mut tracing_subscriber::fmt::format::Writer<'_>) -> std::fmt::Result {
+        w.write_str(&self.text(jiff::Timestamp::now()))
+    }
+}
+
 /// Starts logging and routes panics through it, so a panic message is scrubbed too.
-pub fn init() {
+pub fn init(zone: TimeZone) {
     let filter = tracing_subscriber::EnvFilter::new("info,sqlx=warn,tower_http=warn");
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_ansi(false)
         .with_target(false)
         .with_writer(Scrubbed)
+        .with_timer(Zoned(zone))
         .init();
     std::panic::set_hook(Box::new(|info| {
         tracing::error!("panic: {info}");
@@ -122,5 +143,39 @@ mod tests {
         assert_eq!(w.scrubbed(), format!("failed with {MASK}\n"));
         // Dropping prints it; the scrubbed text is what reaches the output.
         w.bytes.clear();
+    }
+
+    #[test]
+    fn the_log_time_is_the_zone_s_own() {
+        // The moments are handed in, never set in the environment.
+        let moment = |y: i16, m: i8, d: i8, h: i8, mi: i8| {
+            jiff::civil::datetime(y, m, d, h, mi, 0, 123_456_000)
+                .to_zoned_datetime(TimeZone::UTC)
+                .unwrap()
+                .timestamp()
+        };
+        let rome = Zoned(TimeZone::get("Europe/Rome").unwrap());
+        // Summer and winter in Rome, and the hour that comes twice in autumn.
+        assert_eq!(
+            rome.text(moment(2026, 7, 1, 12, 0)),
+            "2026-07-01T14:00:00.123456+02:00"
+        );
+        assert_eq!(
+            rome.text(moment(2026, 1, 15, 12, 0)),
+            "2026-01-15T13:00:00.123456+01:00"
+        );
+        assert_eq!(
+            rome.text(moment(2026, 10, 25, 0, 30)),
+            "2026-10-25T02:30:00.123456+02:00"
+        );
+        assert_eq!(
+            rome.text(moment(2026, 10, 25, 1, 30)),
+            "2026-10-25T02:30:00.123456+01:00"
+        );
+        // UTC keeps the default's shape, with its offset spelled out.
+        assert_eq!(
+            Zoned(TimeZone::UTC).text(moment(2026, 7, 1, 12, 0)),
+            "2026-07-01T12:00:00.123456+00:00"
+        );
     }
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { EMPTY, SPOILERS, toQuery, toggleColour } from '@/lib/search-query'
+import { EMPTY, SPOILERS, searchPress, spoilersSort, toQuery, toggleColour } from '@/lib/search-query'
 
 describe('toQuery', () => {
   it('writes nothing for no filters', () => {
@@ -89,5 +89,25 @@ describe('toggleColour', () => {
     expect(toggleColour(['R', 'G'], ['R', 'G', 'B'])).toEqual(['R', 'G', 'B'])
     expect(toggleColour(['R', 'G'], ['R'])).toEqual(['R'])
     expect(toggleColour(['C'], [])).toEqual([])
+  })
+})
+
+describe('spoilersSort', () => {
+  it('sorts newest spoiled first when Spoilers is turned on and no sort is chosen', () => {
+    expect(spoilersSort(true, false, '')).toEqual({ order: 'spoiled', dir: 'desc' })
+  })
+  it('leaves the sort alone when one is chosen or Spoilers was already on', () => {
+    expect(spoilersSort(true, false, 'name')).toBeNull()
+    expect(spoilersSort(true, true, '')).toBeNull()
+    expect(spoilersSort(false, true, '')).toBeNull()
+  })
+})
+
+describe('searchPress', () => {
+  it('sends the trimmed words to the address', () => {
+    expect(searchPress('  goblin  ', 'sol ring')).toBe('goblin')
+  })
+  it('sends nothing when the words are the ones already there', () => {
+    expect(searchPress(' goblin ', 'goblin')).toBeNull()
   })
 })

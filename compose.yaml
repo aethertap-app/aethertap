@@ -11,6 +11,8 @@ services:
       TZ: Etc/UTC
       # The reverse proxy's IP address, as the container sees it. With it set, requests from anywhere
       # else are refused and the visitor's address is read from the proxy. Required on the internet.
+      # If the proxy runs on this machine, publish the port as "127.0.0.1:8380:8380" below and enter the
+      # address the log says it refused. If it is a container, give it a fixed address and enter that.
       AETHERTAP_PROXY: ""
     ports:
       - "8380:8380"

@@ -1,8 +1,9 @@
 //! Turning a story's HTML into the markdown Aethertap keeps. The outlet's own HTML never reaches
 //! the browser: `htmd` parses with html5ever, the tags that may not be drawn are skipped whole,
 //! and the conventions the web side draws these from are handlers here: card links, card and deck
-//! blocks, video links and pictures. A last pass escapes anything that could still read as HTML
-//! or as a link somewhere else.
+//! blocks, video links and pictures. A last pass unwraps the links that lead somewhere other
+//! than this app, http or https; a `<` that could open a tag keeps the library's backslash, and
+//! the markdown reader shows it as the text it escapes.
 use crate::error::{AppError, AppResult};
 use htmd::element_handler::{Element, ElementHandler, HandlerResult, Handlers};
 use htmd::node::Node;
@@ -18,9 +19,11 @@ const MAX_DEPTH: usize = 400;
 /// More tags than this in one story and it is refused before the parse, which takes the square
 /// of the nesting.
 const MAX_TAGS: usize = 20_000;
-/// The tags skipped whole, content and all.
-const SKIP: [&str; 9] = [
-    "script", "style", "svg", "noscript", "object", "embed", "form", "input", "button",
+/// The tags skipped whole, content and all. A caption goes too: a table walks its caption and
+/// walks it again when it holds no rows, so a caption holding a table again doubles the work at
+/// every level; real captions of a table go with it.
+const SKIP: [&str; 10] = [
+    "script", "style", "svg", "noscript", "object", "embed", "form", "input", "button", "caption",
 ];
 
 /// What `convert` made of a story's HTML.
@@ -57,7 +60,17 @@ pub fn convert(html: &str, base: &reqwest::Url, media: Option<&str>) -> AppResul
         return Err(AppError::bad("This story is too large to read"));
     }
     let pics: Arc<Mutex<Vec<Pic>>> = Arc::new(Mutex::new(Vec::new()));
+    // The library pads every row of a table to its longest cell: thousands of short rows beside
+    // one long cell would grow the markdown past any cap. The padding is off. A `<pre>` with no
+    // code inside is a decklist whose lines are the story: it becomes a code block, and its
+    // line breaks stay.
+    let options = htmd::options::Options {
+        pad_table_cells: false,
+        bare_pre_as_code_block: true,
+        ..Default::default()
+    };
     let md = htmd::HtmlToMarkdown::builder()
+        .options(options)
         .skip_tags(SKIP.to_vec())
         .add_handler(vec!["a"], StoryA { base: base.clone() })
         .add_handler(
@@ -88,6 +101,9 @@ pub fn convert(html: &str, base: &reqwest::Url, media: Option<&str>) -> AppResul
         && let Ok(url) = base.join(media)
         && matches!(url.scheme(), "http" | "https")
     {
+        // The item's own picture takes the same road as the body's: a thumbnail's ending
+        // comes off, so the two match and the body's copy of it is the one that leaves.
+        let url = without_size(&url);
         found.push(url.as_str().to_owned());
         chosen.push(url.as_str().to_owned());
     }
@@ -458,6 +474,11 @@ fn best_picture(attrs: &htmd::node::NodeAttrs<'_>, base: &reqwest::Url) -> Optio
             let (Some(url), Some(desc)) = (words.next(), words.next_back()) else {
                 continue;
             };
+            // An address that does not open a web address is the tail of one that holds a
+            // comma, as Substack and Cloudinary addresses do: the src stays.
+            if !url.starts_with("http") && !url.starts_with('/') {
+                continue;
+            }
             let Some(w) = desc
                 .strip_suffix(['w', 'W'])
                 .and_then(|v| v.parse::<u32>().ok())
@@ -599,7 +620,7 @@ fn percent(s: &str) -> String {
 fn escape_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        if matches!(c, '[' | ']' | '\\' | '*' | '_' | '`') {
+        if matches!(c, '<' | '[' | ']' | '\\' | '*' | '_' | '`') {
             out.push('\\');
         }
         out.push(c);
@@ -659,13 +680,7 @@ fn walk(node: &Node<'_>, visit: &mut impl FnMut(&Node<'_>)) {
 
 /// An inline markdown link: the content on one line, the address escaped so it cannot break out.
 fn inline_link(content: &str, href: &str) -> String {
-    let text: String = content
-        .chars()
-        .filter(|c| !matches!(c, '\n' | '\r'))
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let text: String = content.split_whitespace().collect::<Vec<_>>().join(" ");
     let text = text.trim();
     let mut target = String::with_capacity(href.len());
     for c in href.chars() {
@@ -838,38 +853,31 @@ pub fn plain(md: &str) -> String {
         if inside {
             continue;
         }
-        let line = strip_links(t);
-        let line = line
-            .trim_start_matches(['#', '>', ' '])
-            .trim_start_matches(['*', '-', '+'])
-            .trim();
-        out.push_str(&unescape(line));
+        // The markers come off the markdown as the converter wrote it, before `strip_links`:
+        // a sign the converter escaped with a backslash is the story's own and stays, while a
+        // bare marker is structure and goes.
+        let mut line = t;
+        // A quote's `>`, as many as nest.
+        while let Some(rest) = line.strip_prefix('>') {
+            line = rest.trim_start();
+        }
+        // A heading's `#` signs, only when a space follows the run of them: "#1" keeps its.
+        let hashes = line.trim_start_matches('#');
+        if hashes.len() < line.len() && hashes.starts_with(' ') {
+            line = hashes.trim_start();
+        }
+        // A leading `*`, `-` or `+` is a list marker only when a space follows it: the sign
+        // of "+1/+1" is the story's own.
+        if let Some(rest) = line.strip_prefix(['*', '-', '+'])
+            && rest.starts_with(' ')
+        {
+            line = rest.trim_start();
+        }
+        let line = strip_links(line);
+        out.push_str(line.trim());
         out.push(' ');
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Plain text keeps no markdown's escapes: a backslash before ASCII punctuation goes, and the
-/// entity a markdown reader shows as `<` comes back as it is, being plain text.
-fn unescape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(k) = rest.find('\\') {
-        out.push_str(&rest[..k]);
-        let after = &rest[k + 1..];
-        match after.chars().next() {
-            Some(c) if c.is_ascii_punctuation() => {
-                out.push(c);
-                rest = &after[c.len_utf8()..];
-            }
-            _ => {
-                out.push('\\');
-                rest = after;
-            }
-        }
-    }
-    out.push_str(&rest.replace("&lt;", "<"));
-    out
 }
 
 /// Whether the body holds a fenced block with the given info string, such as a `deck` or a
@@ -913,14 +921,12 @@ pub fn cut_wordpress_sentence(text: &str) -> String {
     let Some(at) = text.rfind(" appeared first on ") else {
         return text.to_owned();
     };
-    let head = &text[..at];
-    // The sentence that carries it must be the one starting with "The post ".
-    let start = head.rfind(". ").map_or(0, |i| i + 2);
-    if text[start..].starts_with("The post ") {
-        text[..start].trim_end().to_owned()
-    } else {
-        text.to_owned()
-    }
+    // The sentence that carries it is the one starting with "The post ": the last one before
+    // the tail, whatever ended the sentence before it.
+    let Some(start) = text[..at].rfind("The post ") else {
+        return text.to_owned();
+    };
+    text[..start].trim_end().to_owned()
 }
 
 /// No paragraph of only white space, U+00A0 among the white, and at most one empty line
@@ -959,12 +965,28 @@ fn tidy_blocks(md: &str) -> String {
 }
 
 /// Removes the picture and link syntax, keeping a link's text; a picture goes whole, bang and
-/// all.
+/// all. The marks of emphasis and code go too: a real `*`, `_` or backtick arrives escaped from
+/// the converter, and its backslash goes with the mark's meaning gone.
 fn strip_links(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            // An escape the converter wrote before a real character: the character stays,
+            // the backslash goes. Any other backslash stays as it is.
+            match s[i + 1..].chars().next() {
+                Some(ch) if ch.is_ascii_punctuation() => {
+                    out.push(ch);
+                    i += 1 + ch.len_utf8();
+                }
+                _ => {
+                    out.push('\\');
+                    i += 1;
+                }
+            }
+            continue;
+        }
         if bytes[i] == b'!' && bytes.get(i + 1) == Some(&b'[') {
             if let Some((_, end)) = closing(&s[i + 2..]) {
                 i += 2 + end;
@@ -976,7 +998,7 @@ fn strip_links(s: &str) -> String {
         }
         if bytes[i] == b'[' {
             if let Some((inner, end)) = closing(&s[i + 1..]) {
-                out.push_str(inner);
+                out.push_str(&strip_links(inner));
                 i += 1 + end;
                 continue;
             }
@@ -984,11 +1006,17 @@ fn strip_links(s: &str) -> String {
             i += 1;
             continue;
         }
+        if matches!(bytes[i], b'`' | b'*' | b'_') {
+            // A mark of emphasis or code around words, not the story's: a real one of these
+            // three arrives escaped, and stayed above.
+            i += 1;
+            continue;
+        }
         let ch = s[i..].chars().next().unwrap_or('\u{0}');
         out.push(ch);
         i += ch.len_utf8();
     }
-    out.replace(['`', '*', '_'], "")
+    out
 }
 
 /// The content of `[...]` and what follows it up to the `)` that closes the link, when there is
@@ -1003,9 +1031,10 @@ fn closing(s: &str) -> Option<(&str, usize)> {
     Some((&s[..end], end + close + 2))
 }
 
-/// The last pass: a `<` that could open a tag is escaped, and a link whose address is not this
-/// app's, http or https, is unwrapped to its text. Fenced blocks are left alone: their content
-/// is inert where it is drawn.
+/// The last pass: a link whose address is not this app's, http or https, is unwrapped to its
+/// text. A `<` that could open a tag is left with the library's backslash, which the markdown
+/// reader shows as the text it escapes. Fenced blocks are left alone: their content is inert
+/// where it is drawn.
 fn neutralize(md: &str) -> String {
     let mut out = String::new();
     let mut fenced = false;
@@ -1031,15 +1060,6 @@ fn sweep_line(line: &str, out: &mut String) {
     let mut i = 0;
     while i < bytes.len() {
         let c = bytes[i];
-        if c == b'<'
-            && bytes
-                .get(i + 1)
-                .is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, b'!' | b'/' | b'?'))
-        {
-            out.push_str("&lt;");
-            i += 1;
-            continue;
-        }
         if c == b']' && bytes.get(i + 1) == Some(&b'(') {
             let end = line[i + 2..].find(')').map_or(line.len(), |e| i + 2 + e);
             let target = &line[i + 2..end];
@@ -1123,9 +1143,10 @@ mod tests {
     #[test]
     fn text_that_looks_like_html_is_shown_as_text() {
         let got = md("<p>Use &lt;script&gt; carefully</p>");
-        assert!(!got.contains("<script"), "{got}");
-        // The entity is there, so a markdown reader shows the text it stands for.
-        assert!(got.contains("&lt;script"), "{got}");
+        // The library's own backslash is the whole protection: a markdown reader shows `\<`
+        // as the character it escapes, and no entity is written on top of it.
+        assert!(got.contains("\\<script"), "{got}");
+        assert!(!got.contains("&lt;"), "{got}");
     }
 
     #[test]
@@ -1133,6 +1154,39 @@ mod tests {
         let got = md("<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>");
         assert!(got.contains('A'), "{got}");
         assert!(got.contains('|'), "{got}");
+    }
+
+    #[test]
+    fn a_table_of_many_rows_and_one_long_cell_stays_small() {
+        // The library pads every row to the longest cell: three thousand short rows beside one
+        // long cell would grow the markdown to gigabytes. With the padding off it stays small.
+        let mut html = String::from("<table><tr><th>x</th></tr>");
+        for _ in 0..3_000 {
+            html.push_str("<tr><td>x</td></tr>");
+        }
+        html.push_str("<tr><td>");
+        html.push_str(&"y".repeat(600_000));
+        html.push_str("</td></tr></table>");
+        let got = md(&html);
+        assert!(
+            got.len() < 1_000_000,
+            "the table grew to {} bytes",
+            got.len()
+        );
+        assert!(got.contains('y'), "the long cell went missing");
+    }
+
+    #[test]
+    fn a_caption_holding_a_table_does_not_double_the_work() {
+        // A table walks its caption, and walks all its children again when it holds no rows: a
+        // caption holding a table again doubles the work at every level, and forty of them never
+        // end. The caption is skipped whole, so this finishes at once.
+        let mut html = String::from("<table><caption>x</caption><thead></thead></table>");
+        for _ in 0..40 {
+            html = format!("<table><caption>{html}</caption><thead></thead></table>");
+        }
+        let got = md(&html);
+        assert!(got.len() < 10_000, "the story grew to {} bytes", got.len());
     }
 
     #[test]
@@ -1193,6 +1247,21 @@ mod tests {
         assert_eq!(drop_first_picture(&got.text, &key), "Body");
         // Another picture leads, and the body keeps its first.
         assert_eq!(drop_first_picture(&got.text, "other"), got.text);
+    }
+
+    #[test]
+    fn the_own_picture_loses_its_thumbnail_ending_too() {
+        // The feed names the story's picture with its small ending; the body's copy of it
+        // loses the ending. Without the same road the two no longer match, and the window
+        // shows the small picture on top and the same picture right below.
+        let html = "<p><img src=\"https://h/x-150x150.jpg\" alt=\"a\"></p><p>Body</p>";
+        let got = convert(html, &base(), Some("https://h/x-150x150.jpg")).unwrap();
+        assert_eq!(got.pictures, ["https://h/x.jpg"]);
+        assert_eq!(got.pick, ["https://h/x.jpg"]);
+        assert_eq!(
+            drop_first_picture(&got.text, &picture_key("https://h/x.jpg")),
+            "Body"
+        );
     }
 
     #[test]
@@ -1359,9 +1428,69 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_of_the_stories_own_survives_plain() {
+        // The converter escapes a sign that is the story's own, so plain keeps it: "#1" is no
+        // heading, "- Dash" no list, "> Quote" no quote.
+        assert_eq!(
+            plain(&md("<p>#1 deck in Commander</p>")),
+            "#1 deck in Commander"
+        );
+        assert_eq!(plain(&md("<p>- Dash first</p>")), "- Dash first");
+        assert_eq!(plain(&md("<p>&gt; Quote</p>")), "> Quote");
+        // Structure still loses its markers: a heading, a list, and a list inside a quote.
+        assert_eq!(plain(&md("<h1>A heading</h1>")), "A heading");
+        assert_eq!(plain(&md("<ul><li>A list item</li></ul>")), "A list item");
+        assert_eq!(
+            plain(&md(
+                "<blockquote><p><ul><li>A list in a quote</li></ul></p></blockquote>"
+            )),
+            "A list in a quote"
+        );
+    }
+
+    #[test]
+    fn a_picture_description_holding_a_tag_is_escaped() {
+        // The description is written by our own handler, without the converter's escaping: a
+        // `<` left bare, a markdown reader takes a tag there before the brackets.
+        let got = md(r#"<p><img src="/pic.jpg" alt="&lt;script&gt;"></p>"#);
+        assert_eq!(
+            got.trim(),
+            format!(
+                r"![\<script>](/img/news/{})",
+                picture_key("https://example.com/pic.jpg")
+            )
+        );
+        // The card link's text goes through the same escape, for the same reason.
+        assert_eq!(
+            md(r#"<a data-card-name="X">a < b</a>"#),
+            r"[a \< b](#card:X)"
+        );
+    }
+
+    #[test]
     fn plain_leaves_no_markdown_escapes() {
-        let text = plain("Dungeons \\& Dragons cost \\$4,500 and read x &lt;y now");
+        let text = plain("Dungeons \\& Dragons cost \\$4,500 and read x \\<y now");
         assert_eq!(text, "Dungeons & Dragons cost $4,500 and read x <y now");
+    }
+
+    #[test]
+    fn the_signs_of_magic_text_survive_plain() {
+        // What the converter writes for these five: a real `*` carries a backslash, and the
+        // sign of "+1/+1" and "-1/-1" carries none, because it is not followed by a space.
+        assert_eq!(
+            plain(&md("<p>Tarmogoyf is a */1+* creature</p>")),
+            "Tarmogoyf is a */1+* creature"
+        );
+        assert_eq!(plain(&md("<p>This f*cking deck</p>")), "This f*cking deck");
+        assert_eq!(
+            plain(&md("<p>+1/+1 counters are back</p>")),
+            "+1/+1 counters are back"
+        );
+        assert_eq!(
+            plain(&md("<p>-1/-1 counters are back</p>")),
+            "-1/-1 counters are back"
+        );
+        assert_eq!(plain(&md("<p>5 * cards</p>")), "5 * cards");
     }
 
     #[test]
@@ -1391,6 +1520,22 @@ mod tests {
             "Words of the story."
         );
         assert_eq!(cut_wordpress_sentence("No tail."), "No tail.");
+        // A summary that ends in a question or an exclamation has no full stop there, and a
+        // name with a stop in it is no obstacle.
+        assert_eq!(
+            cut_wordpress_sentence(
+                "Is this the best deck? The post Best Deck appeared first on EDHREC."
+            ),
+            "Is this the best deck?"
+        );
+        assert_eq!(
+            cut_wordpress_sentence("What a build! The post Wild Growth appeared first on EDHREC."),
+            "What a build!"
+        );
+        assert_eq!(
+            cut_wordpress_sentence("Words. The post Dr. Strange appeared first on EDHREC."),
+            "Words."
+        );
     }
 
     #[test]
@@ -1469,6 +1614,20 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_address_holding_a_comma_is_not_broken_apart() {
+        // Substack and Cloudinary addresses hold commas: splitting the list at every comma
+        // kept the tail of one and joined it to the story's address.
+        let html = r#"<img src="https://x.substack.com/p/s.png" srcset="https://substackcdn.com/image/fetch/w_1456,c_limit,f_auto,q_auto:good,fl_progressive:steep/https%3A%2F%2Fs.png 1456w">"#;
+        let got = convert(html, &base(), None).unwrap();
+        assert_eq!(got.pictures, ["https://x.substack.com/p/s.png"]);
+        // A list written without a space after the comma still picks its widest.
+        let html =
+            r#"<img src="https://h/a.png" srcset="https://h/a.png 630w,https://h/b.png 1200w">"#;
+        let got = convert(html, &base(), None).unwrap();
+        assert_eq!(got.pictures, ["https://h/b.png"]);
+    }
+
+    #[test]
     fn empty_paragraphs_leave_no_gap() {
         assert_eq!(md("<p>One</p><p>&nbsp;</p><p>Two</p>"), "One\n\nTwo");
         assert_eq!(md("<p>One</p><p>   </p><p>Two</p>"), "One\n\nTwo");
@@ -1476,6 +1635,19 @@ mod tests {
         // A fence is left as it is, blank lines and all.
         let got = md("<pre><code>a\n\n\nb</code></pre>");
         assert!(got.contains("a\n\n\nb"), "{got:?}");
+    }
+
+    #[test]
+    fn a_preformatted_box_keeps_its_lines() {
+        // Some sites post decklists in a preformatted box: each line stands alone, and a
+        // markdown paragraph would run them together.
+        let got = md("<pre>4 Lightning Bolt\n4 Ragavan, Nimble Pilferer\n4 Llanowar Elves</pre>");
+        assert!(
+            got.contains(
+                "```\n4 Lightning Bolt\n4 Ragavan, Nimble Pilferer\n4 Llanowar Elves\n```"
+            ),
+            "{got:?}"
+        );
     }
 
     /// Every fence line of the story must start at its beginning: no word may sit before one.
@@ -1554,6 +1726,18 @@ mod tests {
         assert!(got.contains("See") && got.contains("here"), "{got:?}");
         assert!(!got.contains("example.com/page"), "{got:?}");
         assert_fences_alone(&got);
+    }
+
+    #[test]
+    fn a_link_that_holds_blocks_keeps_their_words_apart() {
+        // A block inside the link comes as lines of its own: deleting the line breaks ran
+        // the words together, keeping them lets the split put a space between.
+        let got =
+            md(r#"<a href="https://example.com/page"><div>Deck tech</div><div>By Bob</div></a>"#);
+        assert!(
+            got.contains("[Deck tech By Bob](https://example.com/page)"),
+            "{got}"
+        );
     }
 
     #[test]

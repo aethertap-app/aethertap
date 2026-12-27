@@ -24,8 +24,7 @@ mod bridge {
     use tauri::{AppHandle, Manager, Url, Wry};
 
     /// What the Kotlin `read` answers: the status, the type, the file to answer from (`""` for an
-    /// empty body), the server's Content-Security-Policy or `""`, and whether the file is one of ours
-    /// to delete after answering (`once`).
+    /// empty body) and the server's Content-Security-Policy or `""`.
     #[derive(serde::Deserialize)]
     struct ReadAnswer {
         status: u16,
@@ -35,8 +34,6 @@ mod bridge {
         file: String,
         #[serde(default)]
         csp: String,
-        #[serde(default)]
-        once: bool,
     }
 
     pub(crate) fn plugin() -> TauriPlugin<Wry> {
@@ -157,8 +154,7 @@ mod bridge {
             let file = PathBuf::from(&answer.file);
             // Read first: the file is gone once removed.
             let bytes = std::fs::read(&file);
-            if answer.once
-                && in_read_folder(app, &file)
+            if in_read_folder(app, &file)
                 && let Err(error) = std::fs::remove_file(&file)
             {
                 say(&format!("removing {}: {error}", file.display()));
@@ -174,7 +170,7 @@ mod bridge {
         reply(answer.status, &answer.mime, &answer.csp, body).unwrap_or_else(failure)
     }
 
-    /// Only a file of the read folder is ours to delete, and only when `once` says so.
+    /// Only a file of the read folder is ours to delete.
     fn in_read_folder(app: &AppHandle<Wry>, file: &Path) -> bool {
         app.path()
             .app_cache_dir()

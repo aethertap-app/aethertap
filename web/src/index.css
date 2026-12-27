@@ -10,12 +10,6 @@
  * so a 1050px rule would land before a 900px one and lose to it.
  */
 @custom-variant vh620 (@media (min-height: 620px));
-@custom-variant vh700 (@media (min-height: 700px));
-@custom-variant vh760 (@media (min-height: 760px));
-@custom-variant vh880 (@media (min-height: 880px));
-@custom-variant vh900 (@media (min-height: 900px));
-@custom-variant vh1050 (@media (min-height: 1050px));
-@custom-variant vh1100 (@media (min-height: 1100px));
 /* A live game's windows lay themselves out by the tile they fill: one too short to stack its parts. */
 @custom-variant tile-short (@container (max-height: 260px));
 
@@ -64,7 +58,6 @@
   /* The semaphore: kept apart from the violet and the orange. */
   --color-good: #3fa87a;
   --color-wait: #e0a33a;
-  --color-track: #5fb3e8;
   --color-bad: #e0473f;
   /* The favourite star, and nothing else. */
   --color-star: #f2c94c;
@@ -99,12 +92,10 @@
 }
 
 /* How much of the screen's edges the device keeps for itself: the camera's row, the gesture line. The
-   Android app tells them itself, with where a title fits beside the camera. */
+   Android app tells them itself. */
 :root {
   --edge-top: env(safe-area-inset-top, 0px);
   --edge-bottom: env(safe-area-inset-bottom, 0px);
-  --title-start: 0px;
-  --title-end: 100vw;
 }
 
 /* Native controls and their popups follow color-scheme, so a plain select drops down in the same look.
@@ -183,7 +174,6 @@
   --color-chart: #d95d00;
   --color-good: #1f7350;
   --color-wait: #875600;
-  --color-track: #1d6a9c;
   --color-bad: #b8322b;
   --color-star: #8f6a00;
   --color-alarm: #fdf1f0;
@@ -219,7 +209,6 @@
   --color-chart: #f56a00;
   --color-good: #3fa87a;
   --color-wait: #e0a33a;
-  --color-track: #5fb3e8;
   --color-bad: #e0473f;
   --color-star: #f2c94c;
   --color-alarm: #2d1021;
@@ -536,17 +525,6 @@
   }
 }
 
-/* A thing that opens over a tile, like the Counters quick list, fades and scales in from 0.92. */
-.popover-in {
-  animation: popover-in 160ms ease-out;
-}
-@keyframes popover-in {
-  from {
-    opacity: 0;
-    transform: scale(0.92);
-  }
-}
-
 /* A new badge fades and scales in from 0.8; a value change gives it the same small pop as life, at
    1.12. */
 .badge-in {
@@ -647,7 +625,6 @@
   .change-out,
   .panel-in,
   .panel-out,
-  .popover-in,
   .badge-in,
   .badge-pop,
   .window-in,

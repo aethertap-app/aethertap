@@ -16,9 +16,8 @@ import {
   Trash2,
   TriangleAlert,
   X,
-  Image as ImageIcon,
 } from 'lucide-react'
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 
@@ -71,7 +70,6 @@ import {
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { useAddressWindow } from '@/lib/address-window'
 import { api, errorText, queryClient, useMe } from '@/lib/api'
 import { useOpenCard } from '@/lib/open-card'
 import { setCardDragImage } from '@/lib/drag-image'
@@ -89,8 +87,10 @@ import {
   deckKey,
   applyToCards,
   addTokens,
-  useDeck,
   leadArt,
+  NEW_FORMATS,
+  refreshDeck,
+  useDeck,
   useDeckChange,
   useOtherDecks,
   type Board,
@@ -98,7 +98,8 @@ import {
   type Deck,
   type DeckCard,
 } from '@/lib/decks'
-import { ArtPicker } from '@/components/art-dialog'
+import { searchPress } from '@/lib/search-query'
+import { plural } from '@/lib/utils'
 import { ComparePanel } from '@/components/compare-panel'
 import { CombosPanel } from '@/components/combos-panel'
 import { NeededTokens } from '@/components/needed-tokens'
@@ -131,7 +132,8 @@ type CardDrag = {
 export function DeckPage() {
   const id = Number(useParams().id)
   const deck = useDeck(id)
-  if (deck.isError)
+  // An error with the deck still on screen leaves it there; only a failure with nothing to show replaces the page.
+  if (deck.isLoadingError)
     return (
       <Page>
         <Notice tone="bad">{errorText(deck.error)}</Notice>
@@ -143,7 +145,8 @@ export function DeckPage() {
         <Loading label="Opening the deck" />
       </Page>
     )
-  return deck.data.mine ? <DeckView deck={deck.data} /> : <OtherDeckView deck={deck.data} />
+  // The key so the ticks of one deck never carry over to another opened a moment ago.
+  return deck.data.mine ? <DeckView key={deck.data.id} deck={deck.data} /> : <OtherDeckView deck={deck.data} />
 }
 
 /** Another user's deck, only to read: the commander's art as a band across
@@ -182,7 +185,7 @@ function OtherDeckView({ deck }: { deck: Deck }) {
         <p className="relative mt-1 text-sm text-white/80">
           {[
             commanders.map((c) => c.card.name).join(' and '),
-            FORMATS.find((f) => f.value === deck.format)?.label,
+            NEW_FORMATS.find((f) => f.value === deck.format)?.label,
             plural(stats.played, 'card'),
             stats.price ? `$${stats.price.toFixed(0)}` : '',
           ]
@@ -263,12 +266,17 @@ function useControls() {
 /** The cards ticked for an action on several at once. */
 type Selection = { ids: Set<number>; toggle: (id: number) => void }
 
-const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
-
 function DeckView({ deck }: { deck: Deck }) {
   const controls = useControls()
   const navigate = useNavigate()
   const stats = useMemo(() => deckStats(deck.cards), [deck.cards])
+  // The quiet refresh, once per opening: the deck is keyed by its id, so every deck opened asks.
+  const asked = useRef(false)
+  useEffect(() => {
+    if (asked.current) return
+    asked.current = true
+    void refreshDeck(deck.id)
+  }, [deck.id])
   const [ids, setIds] = useState<Set<number>>(new Set())
   const [confirming, setConfirming] = useState(false)
   const [printing, setPrinting] = useState(false)
@@ -367,7 +375,7 @@ function DeckView({ deck }: { deck: Deck }) {
         title={deck.name}
         icon={Layers}
         parent={{ label: 'Decks', to: '/decks' }}
-        brief={[FORMATS.find((f) => f.value === deck.format)?.label, plural(stats.played, 'card')]
+        brief={[NEW_FORMATS.find((f) => f.value === deck.format)?.label, plural(stats.played, 'card')]
           .filter(Boolean)
           .join(', ')}
         under={<DeckTags deck={deck} />}
@@ -378,7 +386,7 @@ function DeckView({ deck }: { deck: Deck }) {
       {/* Below 1280 px the side column stacks under the cards in one column. The ! is needed
           because Tailwind sorts lg: after max-xl:, so lg: would still win from 1024 to 1279 px. */}
       <div
-        className={`grid items-start gap-6 max-xl:grid-cols-1! lg:grid-cols-[minmax(0,1fr)_18rem] ${ids.size > 0 ? 'pb-24 max-md:pb-48' : ''}`}
+        className={`grid items-start gap-6 max-xl:grid-cols-1! lg:grid-cols-[minmax(0,1fr)_18rem] ${chosen.length > 0 ? 'pb-24 max-md:pb-48' : ''}`}
       >
         <Sections>
           <AddCards deck={deck} />
@@ -400,10 +408,10 @@ function DeckView({ deck }: { deck: Deck }) {
           <NeededTokens deckId={deck.id} />
         </div>
       </div>
-      {ids.size > 0 ? (
+      {chosen.length > 0 ? (
         <div className="tick-bar fixed bottom-[calc(1.5rem+var(--edge-bottom))] left-1/2 z-40 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-xl border border-line bg-surface px-3 py-2 shadow-overlay max-md:inset-x-0 max-md:bottom-0 max-md:max-w-none max-md:translate-x-0 max-md:rounded-none max-md:border-x-0 max-md:border-b-0 max-md:px-3 max-md:pt-2 max-md:pb-[calc(0.5rem+var(--edge-bottom))]">
           <span className="text-xs text-ink-dim">
-            <Roll value={ids.size} /> {ids.size === 1 ? 'card' : 'cards'} selected
+            <Roll value={chosen.length} /> {chosen.length === 1 ? 'card' : 'cards'} selected
           </span>
           <button
             type="button"
@@ -415,7 +423,7 @@ function DeckView({ deck }: { deck: Deck }) {
           </button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <button type="button" className={controlClass()} disabled={ids.size === 0 || busy !== null}>
+              <button type="button" className={controlClass()} disabled={chosen.length === 0 || busy !== null}>
                 {busy === 'move' ? <Spinner className="size-3.5" /> : <MoveRight className="size-3.5" />}
                 Move to
               </button>
@@ -432,7 +440,7 @@ function DeckView({ deck }: { deck: Deck }) {
           <button
             type="button"
             className={controlClass()}
-            disabled={ids.size === 0 || busy !== null}
+            disabled={chosen.length === 0 || busy !== null}
             onClick={() => setConfirming(true)}
           >
             {busy === 'delete' ? <Spinner className="size-3.5" /> : <Trash2 className="size-3.5" />}
@@ -456,7 +464,6 @@ function DeckView({ deck }: { deck: Deck }) {
         </div>
       ) : null}
       <CardDialog cards={deck.cards.map((c) => c.card)} />
-      <DeckPrinting deck={deck} />
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -554,7 +561,11 @@ function SearchToAdd({ deck }: { deck: Deck }) {
         className="flex gap-2"
         onSubmit={(e) => {
           e.preventDefault()
-          setQuery(typed.trim())
+          // The same words as the last search change nothing in the query, so the search is asked
+          // again; a failed search has no other way to run.
+          const next = searchPress(typed, query)
+          if (next === null) void found.refetch()
+          else setQuery(next)
         }}
       >
         <Input
@@ -694,8 +705,13 @@ function Misses({ deck }: { deck: Deck }) {
                 <ManaText text={m.reason} />
               </Clip>
             </span>
-            <Tip content="Dismiss">
-              <button type="button" className={controlClass()} onClick={() => dismiss.mutate(m.id)}>
+            <Tip content="Dismiss" tapThrough>
+              <button
+                type="button"
+                aria-label={`Dismiss ${m.line}`}
+                className={controlClass()}
+                onClick={() => dismiss.mutate(m.id)}
+              >
                 <X className="size-3.5" />
               </button>
             </Tip>
@@ -924,8 +940,6 @@ function Quantity({ card, changes }: { card: DeckCard; changes: Changes }) {
 }
 
 function CardMenu({ card, changes }: { card: DeckCard; changes: Changes }) {
-  const win = useAddressWindow('art')
-  const choosePrinting = (id: number) => win.open(String(id))
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -934,11 +948,6 @@ function CardMenu({ card, changes }: { card: DeckCard; changes: Changes }) {
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={() => choosePrinting(card.id)}>
-          <ImageIcon />
-          Choose printing
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
         <DropdownMenuLabel className="text-2xs text-ink-faint uppercase">Move to</DropdownMenuLabel>
         {BOARDS.filter((b) => b.key !== card.board).map((b) => (
           <DropdownMenuItem key={b.key} onSelect={() => changes.move.mutate({ card: card.id, board: b.key })}>
@@ -1029,12 +1038,6 @@ function DeckControls({ deck }: { deck: Deck }) {
   )
 }
 
-const FORMATS = [
-  { value: 'none', label: 'None' },
-  { value: 'commander', label: 'Commander' },
-  { value: 'standard', label: 'Standard' },
-] as const
-
 /** Commander and Standard are the formats checked; a deck with none set is not checked at all. */
 function FormatPanel({ deck }: { deck: Deck }) {
   const setFormat = useDeckChange(
@@ -1042,7 +1045,7 @@ function FormatPanel({ deck }: { deck: Deck }) {
     (format: string) => api<Deck>(`/api/decks/${deck.id}`, { method: 'PATCH', body: { format } }),
     (d, format) => ({ ...d, format: format || null }),
   )
-  const format: (typeof FORMATS)[number]['value'] =
+  const format: (typeof NEW_FORMATS)[number]['value'] =
     deck.format === 'commander' || deck.format === 'standard' ? deck.format : 'none'
   const problems = useMemo(() => {
     if (format === 'commander') return commanderProblems(deck.cards)
@@ -1057,7 +1060,7 @@ function FormatPanel({ deck }: { deck: Deck }) {
         <Choice
           label="Format"
           value={format}
-          options={FORMATS}
+          options={NEW_FORMATS}
           onChange={(v) => setFormat.mutate(v === 'none' ? '' : v)}
           className="max-md:min-h-11"
         />
@@ -1301,29 +1304,5 @@ function DeckPrints({ deck }: { deck: Deck }) {
         <PrintButton deck={deck} />
       </div>
     </Section>
-  )
-}
-
-/**
- * The printing picker on a deck card, opened from its menu: Scryfall's printings of the card,
- * one to pick. The pick is the deck card's new printing, saved on the deck at once; a deck holds
- * no art of its own.
- */
-function DeckPrinting({ deck }: { deck: Deck }) {
-  const win = useAddressWindow('art')
-  const card = deck.cards.find((c) => String(c.id) === win.value)
-  const change = useDeckChange(deck.id, (printing: string) =>
-    api<Deck>(`/api/decks/${deck.id}/cards/${card?.id ?? 0}`, { method: 'PATCH', body: { printing } }),
-  )
-  if (!card) return null
-  const close = () => win.close()
-  return (
-    <ArtPicker
-      slot={{ card: card.card.id, face: 0, art: null }}
-      card={card.card}
-      scryfallOnly
-      onClose={close}
-      onChoose={(next) => change.mutate(next.card)}
-    />
   )
 }

@@ -26,6 +26,7 @@ const me = (is_admin: boolean): Me => ({
   needs_code: false,
   must_change_password: false,
   must_set_totp: false,
+  id: is_admin ? 1 : 2,
   username: is_admin ? 'admin' : 'dana',
   is_admin,
   must_choose_name: false,

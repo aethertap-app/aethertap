@@ -5,11 +5,13 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, Version, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use serde::Serialize;
+use tower_http::compression::predicate::NotForContentType;
+use tower_http::compression::{CompressionLayer, DefaultPredicate, Predicate};
 use utoipa::openapi::OpenApi;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -20,7 +22,7 @@ use crate::identity::{CSRF_HEADER, VERSION};
 use crate::{
     AppState, auth, backups, combos, decks, devices, export, games, images, mpc, news, passkeys,
     players, precons, presets, prints, proxy, received, scryfall, settings, share, spoilers, totp,
-    users, web,
+    update, users, web,
 };
 
 /// Every body is capped before it is read.
@@ -143,6 +145,7 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(mpc::search))
         .routes(routes!(mpc::lists))
         .routes(routes!(mpc::batch))
+        .routes(routes!(mpc::first_available))
         .routes(routes!(export::plan))
         .routes(routes!(export::exported))
         .routes(routes!(decks::list, decks::create))
@@ -160,6 +163,7 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(precons::list))
         .routes(routes!(precons::create))
         .routes(routes!(decks::tokens))
+        .routes(routes!(decks::refresh))
         .routes(routes!(decks::needed_tokens))
         .routes(routes!(decks::update_card, decks::remove_card))
         .routes(routes!(decks::dismiss_miss))
@@ -167,6 +171,8 @@ pub fn api() -> OpenApiRouter<AppState> {
         .routes(routes!(scryfall::choices))
         .routes(routes!(decks::usage))
         .routes(routes!(combos::deck_combos))
+        // The update notice is the admin's own: the newest release beside the server's version.
+        .routes(routes!(update::latest))
 }
 
 pub fn app(state: AppState) -> axum::Router {
@@ -188,6 +194,19 @@ pub fn app(state: AppState) -> axum::Router {
         .layer(from_fn(body_cap))
         .layer(from_fn(security_headers))
         .layer(from_fn_with_state(state.clone(), proxy::only))
+        // The interface's files are gzipped for a browser that asks; the API's answers and the
+        // images are not, and a file already compressed, such as a woff2 font, is not again.
+        .layer(
+            CompressionLayer::new().compress_when(
+                DefaultPredicate::new()
+                    .and(NotForContentType::const_new("font/"))
+                    .and(
+                        |_: StatusCode, _: Version, _: &HeaderMap, extensions: &Extensions| {
+                            extensions.get::<web::InterfaceFile>().is_some()
+                        },
+                    ),
+            ),
+        )
         .with_state(state)
 }
 

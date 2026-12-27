@@ -126,7 +126,7 @@ pub async fn put_settings(
     Json(changes): Json<BTreeMap<String, Value>>,
 ) -> AppResult<Json<SettingsView>> {
     session.require_admin()?;
-    let mut parsed = Vec::with_capacity(changes.len());
+    let mut parsed = Vec::new();
     for (key, value) in &changes {
         let setting = Setting::from_key(key)
             .ok_or_else(|| AppError::bad(format!("Unknown setting {key}")))?;

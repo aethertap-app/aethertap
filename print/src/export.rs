@@ -12,15 +12,11 @@ use crate::presets::{GuidePlace, GuideShape, Marks, Sheet};
 
 pub const CARD_W: f64 = 63.0;
 pub const CARD_H: f64 = 88.0;
-/// The bleed MPC Autofill scans carry: an eighth of an inch.
-pub const MPC_BLEED: f64 = 3.175;
 const CORNER_MM: f64 = 2.5;
 /// How far cut ticks stop short of a card's corner, as the default sheet draws them.
 const TICK_GAP_MM: f64 = 0.5;
 /// The JPEG quality of every card, as the default sheet has them, at whatever DPI.
 pub const JPEG_QUALITY: u8 = 85;
-/// How a card's pixel size is rounded, named in the prepared card's cache key.
-pub const PIXELS: &str = "nearest";
 /// Page lines as the page line sheet draws them.
 const PAGE_LINE_PT: f64 = 0.78;
 const CUT_LINE_PT: f64 = 0.25;
@@ -323,6 +319,26 @@ fn guides(sheet: &Sheet, geo: &Geometry, images: &[Option<String>]) -> String {
     )
 }
 
+/// The turn of a sheet's content around the page's centre: clockwise on the page, which in PDF's
+/// upward y is a negative angle. None when the sheet is not turned.
+fn turn(sheet: &Sheet) -> Option<String> {
+    if sheet.rotation_deg == 0.0 {
+        return None;
+    }
+    let (sin, cos) = (-sheet.rotation_deg).to_radians().sin_cos();
+    let page_h = sheet.page_height_mm;
+    let (cx, cy) = (pt(sheet.page_width_mm / 2.0), pt(page_h / 2.0));
+    Some(format!(
+        "q {} {} {} {} {} {} cm",
+        num(cos),
+        num(sin),
+        num(-sin),
+        num(cos),
+        num(cx - cx * cos + cy * sin),
+        num(cy - cx * sin - cy * cos)
+    ))
+}
+
 /// Everything drawn on one sheet: marks, then page lines and images, then guides, the cut path
 /// and the page number on top. `images` names each cell's image.
 pub fn page_content(
@@ -338,20 +354,9 @@ pub fn page_content(
     if sheet.cutting.marks == Marks::Silhouette {
         out.push(marks(sheet));
     }
-    let turned = sheet.rotation_deg != 0.0;
-    if turned {
-        // Clockwise on the page, which in PDF's upward y is a negative angle, about the centre.
-        let (sin, cos) = (-sheet.rotation_deg).to_radians().sin_cos();
-        let (cx, cy) = (pt(sheet.page_width_mm / 2.0), pt(page_h / 2.0));
-        out.push(format!(
-            "q {} {} {} {} {} {} cm",
-            num(cos),
-            num(sin),
-            num(-sin),
-            num(cos),
-            num(cx - cx * cos + cy * sin),
-            num(cy - cx * sin - cy * cos)
-        ));
+    let turned = turn(sheet);
+    if let Some(t) = &turned {
+        out.push(t.clone());
     }
     if sheet.page_lines {
         out.extend(page_lines(sheet, geo));
@@ -378,7 +383,7 @@ pub fn page_content(
             cut_paths(sheet, geo, images)
         ));
     }
-    if turned {
+    if turned.is_some() {
         out.push("Q".into());
     }
     if sheet.page_numbers {
@@ -420,19 +425,9 @@ pub fn prepare(
     let decoded = image::load_from_memory(bytes)
         .map_err(|e| fail(&e))?
         .to_rgba8();
-    prepare_pixels(&decoded, source_bleed, art_bleed, dpi)
-}
-
-/// The same from pixels already decoded: the JPEG's bytes, then its width and height.
-fn prepare_pixels(
-    decoded: &image::RgbaImage,
-    source_bleed: f64,
-    art_bleed: f64,
-    dpi: u32,
-) -> Result<(Vec<u8>, u32, u32), Error> {
     // Cards are cut square and rounded by hand, so the rounded corners are filled with the border.
     place(
-        square_corners(decoded),
+        square_corners(&decoded),
         decoded.dimensions(),
         source_bleed,
         art_bleed,
@@ -607,42 +602,20 @@ fn extend(src: &[u8], (sw, sh): (u32, u32), (ow, oh): (u32, u32)) -> Vec<u8> {
     out
 }
 
-/// The sheet the cut file is written with: only the cut path, which the cutter reads without a
-/// layer.
-fn cut_only_sheet(sheet: &Sheet, cut_only: bool) -> Sheet {
-    let mut sheet = sheet.clone();
-    if cut_only {
-        sheet.page_lines = false;
-        sheet.page_numbers = false;
-        sheet.guides = false;
-        sheet.cutting.cut_layer = true;
-    }
-    sheet
-}
-
-/// The export ends with this once its row is gone, cancelled or deleted with its print: nothing
-/// of it is written or counted from there on.
-fn cancelled() -> Error {
-    Error::Internal("the export was cancelled".into())
-}
-
-/// Writes the print, or with `cut_only` the cut file: the same sheets with only the cut path. A
-/// cancelled export's writing stops between its sheets, before another is written. `picture`
-/// gives a picture's JPEG bytes and its size by its number, asked for one at a time when a
-/// sheet first needs it.
-pub fn write_pdf<W, P, S>(
+/// Writes the print, or with `cut_only` the cut file: the same sheets with only the cut path.
+/// `picture` gives a picture's JPEG bytes and its size by its number, asked for one at a time
+/// when a sheet first needs it.
+pub fn write_pdf<W, P>(
     out: W,
     sheet: &Sheet,
     g: &Geometry,
     slots: &[Option<usize>],
     mut picture: P,
     cut_only: bool,
-    mut stopped: S,
 ) -> Result<u64, Error>
 where
     W: Write,
     P: FnMut(usize) -> Result<(Vec<u8>, u32, u32), Error>,
-    S: FnMut() -> bool,
 {
     let io = |e: std::io::Error| Error::Internal(format!("writing the PDF: {e}"));
     let mut w = PdfWriter::new(out).map_err(io)?;
@@ -659,11 +632,7 @@ where
     let sheets = slots.len().div_ceil(per_sheet);
     let mut image_ids: HashMap<usize, (usize, String)> = HashMap::new();
     let mut kids = Vec::with_capacity(sheets);
-    let cut_sheet = cut_only_sheet(sheet, cut_only);
     for page in 0..sheets {
-        if stopped() {
-            return Err(cancelled());
-        }
         let mut names = Vec::with_capacity(per_sheet);
         let mut used = Vec::new();
         for i in 0..per_sheet {
@@ -694,8 +663,16 @@ where
             names.push(Some(name.clone()));
         }
         let content = if cut_only {
-            let paths = cut_paths(&cut_sheet, g, &names);
-            format!("q /Cut CS 1 SCN {CUT_LINE_PT} w {paths} S Q")
+            // The cut file turns the sheet as the print does, so the machine cuts where the cards
+            // print.
+            let line = format!(
+                "q /Cut CS 1 SCN {CUT_LINE_PT} w {} S Q",
+                cut_paths(sheet, g, &names)
+            );
+            match turn(sheet) {
+                Some(t) => format!("{t}\n{line}\nQ"),
+                None => line,
+            }
         } else {
             page_content(sheet, g, &names, page, sheets)
         };
@@ -1174,29 +1151,40 @@ mod tests {
         // The whole print, once; then the cut file, once: the same sheets with only the cut
         // path.
         let mut whole = Vec::new();
-        let size = write_pdf(&mut whole, &sheet, &g, &slots, &mut picture, false, || {
-            false
-        })
-        .unwrap();
+        let size = write_pdf(&mut whole, &sheet, &g, &slots, &mut picture, false).unwrap();
         let mut cut = Vec::new();
-        let cut_size =
-            write_pdf(&mut cut, &sheet, &g, &slots, &mut picture, true, || false).unwrap();
-        // A stop function that answers true gives the cancelled error.
-        let mut halted = Vec::new();
-        let err = write_pdf(&mut halted, &sheet, &g, &slots, &mut picture, false, || {
-            true
-        })
-        .unwrap_err();
-        // Each picture was asked for once, however many cells use it; the cut file and the
-        // stopped writing asked for none.
+        let cut_size = write_pdf(&mut cut, &sheet, &g, &slots, &mut picture, true).unwrap();
+        // Each picture was asked for once, however many cells use it; the cut file asked for
+        // none.
         asked.sort_unstable();
         assert_eq!(asked, [0, 1]);
         assert_eq!(size, whole.len() as u64);
         assert_eq!(cut_size, cut.len() as u64);
-        assert!(matches!(err, Error::Internal(_)), "{err:?}");
-        assert_eq!(err.to_string(), "the export was cancelled");
         // Every offset in the cross-reference table points at its object.
         offsets_point_at_their_objects(&whole);
         offsets_point_at_their_objects(&cut);
+    }
+
+    #[test]
+    fn the_cut_file_carries_the_turn_of_a_turned_sheet() {
+        let sheet = Sheet {
+            rotation_deg: 5.0,
+            ..Sheet::default()
+        };
+        let g = geometry(&sheet);
+        let slots: Vec<Option<usize>> = vec![Some(0), None];
+        let mut picture = |_: usize| -> Result<(Vec<u8>, u32, u32), Error> {
+            Ok((to_jpeg_bytes(&card_image()), 252, 352))
+        };
+        // The cut file of the turned sheet.
+        let mut cut = Vec::new();
+        write_pdf(&mut cut, &sheet, &g, &slots, &mut picture, true).unwrap();
+        let text = String::from_utf8_lossy(&cut);
+        // It turns the sheet about its centre, as the print's own page does.
+        let turn = turn(&sheet).unwrap();
+        assert!(text.contains(&format!("{turn}\nq /Cut CS")), "{text}");
+        let images: Vec<Option<String>> = vec![Some("Im1".into()), None];
+        let content = page_content(&sheet, &g, &images, 0, 1);
+        assert!(content.starts_with(&turn), "{content}");
     }
 }

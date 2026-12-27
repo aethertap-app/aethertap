@@ -1,6 +1,7 @@
 //! The news feeds, stories and their pictures against the real router and a small local feed
 //! server, under a news client whose address rule allows everything; the real rule is proven at
 //! the end, where an address on the own network must be refused.
+mod common;
 use aethertap::identity::CSRF_HEADER;
 use aethertap::{AppState, http, news};
 use argon2::Argon2;
@@ -23,7 +24,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-const PASSWORD: &str = "correct horse battery";
 /// The first bytes are all the sniffing looks at, so any bytes after them will do.
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n the rest of a picture";
 const GIF: &[u8] = b"GIF89a\0\0\0 the rest of a picture";
@@ -34,6 +34,8 @@ const GIF: &[u8] = b"GIF89a\0\0\0 the rest of a picture";
 struct Env {
     broken: Arc<AtomicBool>,
     count: Arc<AtomicUsize>,
+    /// Stories the undated feed puts on top, newest first.
+    fresh: Arc<AtomicUsize>,
     asks: Arc<AtomicUsize>,
     base: String,
 }
@@ -45,7 +47,9 @@ struct Fixture {
     port: String,
     broken: Arc<AtomicBool>,
     count: Arc<AtomicUsize>,
+    fresh: Arc<AtomicUsize>,
     asks: Arc<AtomicUsize>,
+    password: String,
 }
 
 impl Fixture {
@@ -56,10 +60,17 @@ impl Fixture {
         let port = listener.local_addr().unwrap().port().to_string();
         let broken = Arc::new(AtomicBool::new(false));
         let count = Arc::new(AtomicUsize::new(3));
+        let fresh = Arc::new(AtomicUsize::new(0));
         let asks = Arc::new(AtomicUsize::new(0));
         let app = Router::new()
             .route("/feed.xml", get(feed))
             .route("/big.xml", get(big))
+            .route("/busy.xml", get(busy))
+            .route("/bulk.xml", get(bulk))
+            .route("/quiet.xml", get(quiet))
+            .route("/undated.xml", get(undated))
+            .route("/noids.xml", get(no_ids))
+            .route("/slow.xml", get(slow))
             .route("/loop", get(loop_around))
             .route("/page.html", get(page))
             .route("/plain.txt", get(plain))
@@ -67,6 +78,7 @@ impl Fixture {
             .with_state(Env {
                 broken: Arc::clone(&broken),
                 count: Arc::clone(&count),
+                fresh: Arc::clone(&fresh),
                 asks: Arc::clone(&asks),
                 base: addr.clone(),
             });
@@ -77,8 +89,9 @@ impl Fixture {
             // The rule of tests: every address is allowed, and nothing else changes.
             state.news = news::News::new(|_: IpAddr| true).unwrap();
         }
+        let password = common::password();
         let hash: PasswordHash = Argon2::default()
-            .hash_password(PASSWORD.as_bytes())
+            .hash_password(password.as_bytes())
             .unwrap();
         sqlx::query("UPDATE users SET password_hash = ?, must_change = 0 WHERE id = 1")
             .bind(hash.to_string())
@@ -92,7 +105,9 @@ impl Fixture {
             port,
             broken,
             count,
+            fresh,
             asks,
+            password,
         }
     }
 
@@ -138,7 +153,7 @@ impl Fixture {
 
     /// Signs in the admin and returns the session cookie.
     async fn sign_in(&self) -> String {
-        let body = format!(r#"{{"username":"admin","password":"{PASSWORD}"}}"#);
+        let body = format!(r#"{{"username":"admin","password":"{}"}}"#, self.password);
         let (status, text, cookie) = self
             .call(Method::POST, "/api/auth/sign-in", &body, None)
             .await;
@@ -241,6 +256,122 @@ async fn feed(State(env): State<Env>) -> Response {
 async fn big(State(env): State<Env>) -> Response {
     let count = env.count.load(Ordering::Relaxed);
     rss(&big_xml(&env, count))
+}
+
+/// The busy feeds and the quiet one: stories a minute apart, so between the two busy feeds
+/// more than the newest 60 hold, and the quiet one's stories are all older.
+async fn busy() -> Response {
+    rss(&minute_feed("Busy", 65, "Sat, 01 Jun 2024"))
+}
+
+async fn bulk() -> Response {
+    rss(&minute_feed("Bulk", 45, "Sun, 02 Jun 2024"))
+}
+
+async fn quiet() -> Response {
+    rss(&minute_feed("Quiet", 15, "Wed, 01 May 2024"))
+}
+
+/// A feed of `count` stories a minute apart on one day, the newest last in the file.
+fn minute_feed(title: &str, count: usize, day: &str) -> String {
+    let mut items = String::new();
+    for i in 0..count {
+        let h = i / 60;
+        let m = i % 60;
+        let _ = write!(
+            items,
+            r"
+    <item>
+      <title>{title} {i}</title>
+      <link>https://example.com/{title}/{i}</link>
+      <guid>{title}-{i}</guid>
+      <pubDate>{day} {h:02}:{m:02}:00 +0000</pubDate>
+      <description>A story.</description>
+    </item>"
+        );
+    }
+    format!(
+        r#"<?xml version="1.0"?>
+<rss version="2.0">
+  <channel>
+    <title>{title}</title>
+    <link>https://example.com/{title}/</link>{items}
+  </channel>
+</rss>"#
+    )
+}
+
+/// The feed with no dates at all: the stories it lists newest first, and however many brand
+/// new ones `fresh` says on top of them.
+async fn undated(State(env): State<Env>) -> Response {
+    rss(&undated_xml(
+        env.count.load(Ordering::Relaxed),
+        env.fresh.load(Ordering::Relaxed),
+    ))
+}
+
+/// The undated feed again, its stories without ids of their own.
+async fn no_ids(State(env): State<Env>) -> Response {
+    let xml = undated_xml(3, env.fresh.load(Ordering::Relaxed));
+    let kept: Vec<&str> = xml.lines().filter(|l| !l.contains("<guid>")).collect();
+    rss(&kept.join("\n"))
+}
+
+fn undated_xml(count: usize, fresh: usize) -> String {
+    let mut items = String::new();
+    for i in 0..fresh {
+        let _ = write!(
+            items,
+            r"
+    <item>
+      <title>Fresh {i}</title>
+      <link>https://example.com/undated/fresh{i}</link>
+      <guid>fresh{i}</guid>
+      <description>No date at all.</description>
+    </item>"
+        );
+    }
+    for i in 0..count {
+        let _ = write!(
+            items,
+            r"
+    <item>
+      <title>Undated {i}</title>
+      <link>https://example.com/undated/{i}</link>
+      <guid>undated{i}</guid>
+      <description>No date at all.</description>
+    </item>"
+        );
+    }
+    format!(
+        r#"<?xml version="1.0"?>
+<rss version="2.0">
+  <channel>
+    <title>Undated</title>
+    <link>https://example.com/undated/</link>{items}
+  </channel>
+</rss>"#
+    )
+}
+
+/// A feed that takes its time: a read of it is still running when the test removes the feed
+/// and puts another in its place.
+async fn slow() -> Response {
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    rss(r#"<?xml version="1.0"?>
+<rss version="2.0">
+  <channel>
+    <title>Slow</title>
+    <link>https://example.com/slow/</link>
+    <item>
+      <title>Slow story</title>
+      <link>https://example.com/slow/1</link>
+      <guid>s1</guid>
+      <pubDate>Wed, 01 May 2024 00:00:00 +0000</pubDate>
+      <description>A slow story.</description>
+    </item>
+  </channel>
+</rss>"#)
 }
 
 /// A feed that never stops moving.
@@ -816,10 +947,15 @@ async fn pruning_deletes_a_picture_file_that_was_fetched() {
             .await,
         "the stories were never pruned"
     );
-    assert!(
-        !picture_file(&f, "q0.png").exists(),
-        "the pruned story's picture file stayed"
-    );
+    // The file goes just after the stories do, so it gets a moment.
+    let file = picture_file(&f, "q0.png");
+    for _ in 0..100 {
+        if !file.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(!file.exists(), "the pruned story's picture file stayed");
     let (status, _, _) = f
         .get_raw(&admin, &format!("/img/news/{}", key_of(&f.addr, "q0.png")))
         .await;
@@ -939,7 +1075,7 @@ async fn the_words_of_a_failure_are_the_admins() {
 async fn any_signed_in_user_reads_the_news() {
     let f = Fixture::new(true).await;
     let admin = f.sign_in().await;
-    let dana = f.member(&admin, "dana", "a fine password! 42").await;
+    let dana = f.member(&admin, "dana", &common::password()).await;
     f.add_feed(&admin, "/feed.xml").await;
     let news = f.get_json(&dana, "/api/news").await;
     assert_eq!(news["stories"].as_array().unwrap().len(), 5);
@@ -1005,4 +1141,193 @@ async fn a_non_public_address_is_refused_under_the_real_rule() {
     // Nothing was added.
     let feeds = f.get_json(&admin, "/api/feeds").await;
     assert_eq!(feeds.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn a_quiet_outlet_keeps_its_newest_twelve_beside_busy_ones() {
+    let f = Fixture::new(true).await;
+    let admin = f.sign_in().await;
+    f.add_feed(&admin, "/busy.xml").await;
+    f.add_feed(&admin, "/bulk.xml").await;
+    f.add_feed(&admin, "/quiet.xml").await;
+    let news = f.get_json(&admin, "/api/news").await;
+    let stories = news["stories"].as_array().unwrap();
+    // The newest 60 of all feeds and the newest 12 of each: the quiet feed's fifteen are all
+    // older than the 60 newest, so without its own dozen it would show nothing at all.
+    assert_eq!(stories.len(), 72);
+    let quiet = stories
+        .iter()
+        .filter(|s| s["feed"] == json!("Quiet"))
+        .count();
+    assert_eq!(quiet, 12);
+    for i in 3..=14 {
+        assert!(
+            stories
+                .iter()
+                .any(|s| s["title"] == json!(format!("Quiet {i}"))),
+            "Quiet {i} went out"
+        );
+    }
+    for i in 0..3 {
+        assert!(
+            !stories
+                .iter()
+                .any(|s| s["title"] == json!(format!("Quiet {i}"))),
+            "Quiet {i} stayed"
+        );
+    }
+    // The busy feeds' newest are all there.
+    assert!(stories.iter().any(|s| s["title"] == json!("Busy 64")));
+    assert!(stories.iter().any(|s| s["title"] == json!("Bulk 44")));
+}
+
+#[tokio::test]
+async fn a_feed_without_dates_keeps_its_own_order() {
+    let f = Fixture::new(true).await;
+    let admin = f.sign_in().await;
+    f.count.store(41, Ordering::Relaxed);
+    f.add_feed(&admin, "/undated.xml").await;
+    let news = f.get_json(&admin, "/api/news").await;
+    let titles: Vec<Value> = news["stories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["title"].clone())
+        .collect();
+    // The feed lists them newest first and none has a date: Home keeps the feed's order.
+    let want: Vec<Value> = (0..40).map(|i| json!(format!("Undated {i}"))).collect();
+    assert_eq!(titles, want);
+    // One new story on top and another read: the new one stands first, and the oldest kept
+    // story is the one that goes, not one of the newest.
+    f.fresh.store(1, Ordering::Relaxed);
+    let id = f.get_json(&admin, "/api/feeds").await[0]["id"]
+        .as_i64()
+        .unwrap();
+    sqlx::query("UPDATE feeds SET tried_at = 0 WHERE id = ?")
+        .bind(id)
+        .execute(&f.state.db)
+        .await
+        .unwrap();
+    assert!(
+        f.waits_for(&admin, |news| news["stories"][0]["title"]
+            == json!("Fresh 0"))
+            .await,
+        "the new story never came to the top"
+    );
+    let news = f.get_json(&admin, "/api/news").await;
+    let titles: Vec<Value> = news["stories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["title"].clone())
+        .collect();
+    let mut want: Vec<Value> = vec![json!("Fresh 0")];
+    want.extend((0..39).map(|i| json!(format!("Undated {i}"))));
+    assert_eq!(titles, want);
+}
+
+#[tokio::test]
+async fn a_story_kept_under_an_old_made_id_is_not_stored_again() {
+    let f = Fixture::new(true).await;
+    let admin = f.sign_in().await;
+    f.add_feed(&admin, "/noids.xml").await;
+    // As 0.0.2 left them: every story under a made id of up to 32 hex digits, with no
+    // leading zeros.
+    sqlx::query("UPDATE stories SET guid = substr(lower(hex(randomblob(16))), 1, 30 + id % 3)")
+        .execute(&f.state.db)
+        .await
+        .unwrap();
+    let before: Vec<i64> = sqlx::query_scalar("SELECT id FROM stories ORDER BY id")
+        .fetch_all(&f.state.db)
+        .await
+        .unwrap();
+    assert_eq!(before.len(), 3);
+    f.fresh.store(1, Ordering::Relaxed);
+    sqlx::query("UPDATE feeds SET tried_at = 0")
+        .execute(&f.state.db)
+        .await
+        .unwrap();
+    assert!(
+        f.waits_for(&admin, |news| news["stories"][0]["title"]
+            == json!("Fresh 0"))
+            .await,
+        "the feed was never read again"
+    );
+    let after: Vec<i64> = sqlx::query_scalar("SELECT id FROM stories ORDER BY id")
+        .fetch_all(&f.state.db)
+        .await
+        .unwrap();
+    assert_eq!(after.len(), 4, "only the new story is added");
+    assert_eq!(after[..3], before[..], "the old stories keep their numbers");
+}
+
+#[tokio::test]
+async fn a_read_of_a_removed_feed_stops_instead_of_landing_under_a_new_one() {
+    let f = Fixture::new(true).await;
+    let admin = f.sign_in().await;
+    let feed = f.add_feed(&admin, "/slow.xml").await;
+    let id = feed["id"].as_i64().unwrap();
+    // A read of the feed runs behind the answer, and the feed is slow.
+    sqlx::query("UPDATE feeds SET tried_at = 0 WHERE id = ?")
+        .bind(id)
+        .execute(&f.state.db)
+        .await
+        .unwrap();
+    f.get_json(&admin, "/api/news").await;
+    // While it runs, the feed is removed and another one takes its number.
+    let (status, _, _) = f
+        .call(
+            Method::DELETE,
+            &format!("/api/feeds/{id}"),
+            "",
+            Some(&admin),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    sqlx::query(
+        "INSERT INTO feeds (id, name, url, enabled, added_at, read_at, tried_at)
+         VALUES (?, 'Second', ?, 1, ?, NULL, NULL)",
+    )
+    .bind(id)
+    .bind(format!("{}/feed.xml", f.addr))
+    .bind(aethertap::time::now())
+    .execute(&f.state.db)
+    .await
+    .unwrap();
+    // The read ends: its stories are the removed feed's, so they stop and land nowhere.
+    let mut landed = false;
+    for _ in 0..100 {
+        let error: Option<String> = sqlx::query_scalar("SELECT error FROM feeds WHERE id = ?")
+            .bind(id)
+            .fetch_one(&f.state.db)
+            .await
+            .unwrap();
+        if error.is_some() {
+            break;
+        }
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM stories")
+            .fetch_one(&f.state.db)
+            .await
+            .unwrap();
+        if count > 0 {
+            landed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        !landed,
+        "the removed feed's stories landed under the new one"
+    );
+    // The stopped read names the address in both of its UPDATEs, so the feed that took the
+    // number keeps no error from it.
+    let error: Option<String> = sqlx::query_scalar("SELECT error FROM feeds WHERE id = ?")
+        .bind(id)
+        .fetch_one(&f.state.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        error, None,
+        "the stopped read wrote its reason on the new feed"
+    );
 }

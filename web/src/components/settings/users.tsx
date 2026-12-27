@@ -24,6 +24,7 @@ import { Table, TableBody, TableCell, TableHeader, TableRow } from '@/components
 import { ROLES, USERS, api, errorText, queryClient, useMe, type NewPassword, type Role, type User } from '@/lib/api'
 import { isoDate } from '@/lib/dates'
 import { nameColour } from '@/lib/players'
+import { copyText } from '@/lib/share'
 
 /** The id the migration gives the User role; new users join it by default. */
 const USER_ROLE_ID = 2
@@ -61,10 +62,15 @@ export function Users() {
     onSuccess: refresh,
     onError: (error) => toast.error(errorText(error)),
   })
-  const copy = useMutation({
-    mutationFn: (text: string) => navigator.clipboard.writeText(text),
-    onError: () => toast.error('Copy failed'),
-  })
+  const [copying, setCopying] = useState(false)
+  const [copyFailed, setCopyFailed] = useState(false)
+  const copy = async (text: string) => {
+    setCopying(true)
+    const ok = await copyText(text)
+    setCopyFailed(!ok)
+    setCopying(false)
+    if (!ok) toast.error('Copy failed')
+  }
   const reset = useMutation({
     mutationFn: (id: number) => api<NewPassword>(`/api/users/${id}/reset`, { method: 'POST' }),
     onSuccess: (made) => {
@@ -256,10 +262,10 @@ export function Users() {
               <Button
                 type="button"
                 variant="outline"
-                busy={copy.isPending}
-                failed={copy.isError}
+                busy={copying}
+                failed={copyFailed}
                 doneLabel="Copied"
-                onClick={() => issued && copy.mutate(issued.one_time_password)}
+                onClick={() => issued && void copy(issued.one_time_password)}
               >
                 <Copy />
                 Copy
@@ -302,35 +308,37 @@ export function Users() {
       </AlertDialog>
       <AlertDialog open={renaming !== null} onOpenChange={(open) => !open && setRenaming(null)}>
         <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Rename {renaming?.username}?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Only the sign-in name changes: their decks, sessions, password, two factor and passkeys stay.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <Input
-            aria-label={`New username for ${renaming?.username}`}
-            className="h-8 max-md:text-base"
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-          />
-          {rename.isError ? <Notice tone="bad">{errorText(rename.error)}</Notice> : null}
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            {/* The dialog stays open on a refusal, so the name can be corrected. */}
-            <AlertDialogAction
-              onClick={(e) => {
-                e.preventDefault()
-                if (renaming && newName.trim() && !rename.isPending)
-                  rename.mutate({ id: renaming.id, username: newName.trim() })
-              }}
-            >
-              Rename
-            </AlertDialogAction>
-          </AlertDialogFooter>
+          {/* The form, as the deck windows do: Enter in the name saves it, as the button does. */}
+          <form
+            className="grid gap-4"
+            onSubmit={(e) => {
+              e.preventDefault()
+              // The dialog stays open on a refusal, so the name can be corrected.
+              if (renaming && newName.trim() && !rename.isPending)
+                rename.mutate({ id: renaming.id, username: newName.trim() })
+            }}
+          >
+            <AlertDialogHeader>
+              <AlertDialogTitle>Rename {renaming?.username}?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Only the sign-in name changes: their decks, sessions, password, two factor and passkeys stay.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <Input
+              aria-label={`New username for ${renaming?.username}`}
+              className="h-8 max-md:text-base"
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+            />
+            {rename.isError ? <Notice tone="bad">{errorText(rename.error)}</Notice> : null}
+            <AlertDialogFooter>
+              <AlertDialogCancel type="button">Cancel</AlertDialogCancel>
+              <Button type="submit">Rename</Button>
+            </AlertDialogFooter>
+          </form>
         </AlertDialogContent>
       </AlertDialog>
     </Box>

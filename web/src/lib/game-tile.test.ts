@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { LAYOUTS } from '@/lib/game'
-import { holeInTile, tableCells, type Box } from '@/lib/game-table'
+import { LAYOUTS, transposeLayout } from '@/lib/game'
+import { holeInTile, type Box } from '@/lib/game-table'
 import { chipWidth, freeSpan, holeRadius, hubSize, planTile, PASS_SHORT_W, PASS_W, type Hole } from '@/lib/game-tile'
 
 const SCREENS = [
@@ -14,6 +14,62 @@ const SCREENS = [
   { w: 2560, h: 1440 },
 ]
 const TURNS = [null, 0, 90, 180, 270] as const
+
+/** The table grid's padding and gap, in px: `p-1.5` and `gap-1.5`. */
+const GRID_PAD = 6
+const GRID_GAP = 6
+
+/** One grid track's size and the run of tracks a cell spans: the CSS grid gives each column and row
+ * a share of the space left after the gaps. */
+function trackSizes(count: number, fr: number[] | null, inner: number, gap: number): number[] {
+  const avail = inner - gap * (count - 1)
+  if (fr === null) return Array.from({ length: count }, () => avail / count)
+  const sum = fr.reduce((a, b) => a + b, 0)
+  return fr.map((f) => (avail * f) / sum)
+}
+
+/** A cell's position and size along one axis: the tracks before `start`, then the tracks it spans. */
+function trackRun(tracks: number[], gap: number, start: number, end: number): { pos: number; size: number } {
+  let pos = 0
+  for (let i = 0; i < start; i++) pos += (tracks[i] ?? 0) + gap
+  let size = 0
+  for (let i = start; i < end; i++) size += (tracks[i] ?? 0) + (i > start ? gap : 0)
+  return { pos, size }
+}
+
+/** A grid area's four numbers: row start, column start, row end, column end, the ends exclusive. */
+function parseArea(area: string): [number, number, number, number] {
+  const [rs, cs, re, ce] = area.split(' / ').map(Number)
+  return [rs ?? 1, cs ?? 1, re ?? 1, ce ?? 1]
+}
+
+/** Every seat's cell rectangle in screen space, and the rotation its tile turns, for a layout on a
+ * screen of this size: transposed through `transposeLayout`, the one the table draws with, when the
+ * screen is wider than tall, so this checks the turning the page does. The tile's own size is the
+ * cell's, swapped when the rotation is 90 or 270. */
+function tableCells(
+  screenW: number,
+  screenH: number,
+  layout: (typeof LAYOUTS)[number],
+): { x: number; y: number; w: number; h: number; rotate: 0 | 90 | 180 | 270 }[] {
+  const landscape = screenW > screenH
+  const drawn = landscape ? transposeLayout(layout) : layout
+  // A wide screen sizes its columns by the reversed row shares and its rows equally; a tall one the
+  // other way round.
+  const colTracks = trackSizes(
+    drawn.cols,
+    landscape ? [...layout.rowFr].reverse() : null,
+    screenW - 2 * GRID_PAD,
+    GRID_GAP,
+  )
+  const rowTracks = trackSizes(drawn.rows, landscape ? null : layout.rowFr, screenH - 2 * GRID_PAD, GRID_GAP)
+  return drawn.seats.map((s) => {
+    const [rs, cs, re, ce] = parseArea(s.area)
+    const col = trackRun(colTracks, GRID_GAP, cs - 1, ce - 1)
+    const row = trackRun(rowTracks, GRID_GAP, rs - 1, re - 1)
+    return { x: GRID_PAD + col.pos, y: GRID_PAD + row.pos, w: col.size, h: row.size, rotate: s.rotate }
+  })
+}
 
 /** How deep two boxes lie over each other, in px: 0 or less when they do not. */
 function overlap(a: Box, b: Box): number {

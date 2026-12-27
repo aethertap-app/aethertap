@@ -26,8 +26,7 @@ import { isoDate } from '@/lib/dates'
 import { usePrint } from '@/lib/prints'
 import { senderName, useReceivedAction, useReceivedPrints, type ReceivedPrint } from '@/lib/received'
 import { layout } from '@/lib/sheet'
-
-const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
+import { plural } from '@/lib/utils'
 
 export function ReceivedPrints() {
   const list = useReceivedPrints().data ?? []

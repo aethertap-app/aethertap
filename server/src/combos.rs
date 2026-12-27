@@ -12,15 +12,18 @@ use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::auth::Session;
-use crate::decklist::{Board, Line};
+use crate::decklist::Board;
 use crate::decks;
 use crate::error::AppResult;
-use crate::outside::{Freshness, Request, Source};
+use crate::outside::{Freshness, Outside, Request, Source};
 use crate::scryfall::{self, CardView};
 
 const API: &str = "https://backend.commanderspellbook.com/find-my-combos";
 /// Combos move slowly, so a day of answers is enough.
 const ONE_DAY: Duration = Duration::from_hours(24);
+/// The most pages asked for after the first one: long answers come in pages, and ten more are
+/// room enough for any deck.
+const MAX_NEXT_PAGES: usize = 10;
 
 /// One combo, in the words the section shows.
 #[derive(Debug, PartialEq, Serialize, utoipa::ToSchema)]
@@ -47,11 +50,15 @@ pub struct Combos {
     almost: Vec<Combo>,
     /// Every distinct card name used by any combo, as a card view; a name not found is left out.
     cards: Vec<CardView>,
+    /// True when the answer holds more combos than the two lists show: a page still named a
+    /// next one that was not asked for.
+    more: bool,
 }
 
-/// The combos in a deck, read once from Commander Spellbook. `commanders` go on their own list;
-/// `main` holds main-board names only, never the maybeboard. On any outside error a clear
-/// `AppError`, never a panic; a failure logs the url and the error, nothing more.
+/// The combos in a deck, read from Commander Spellbook, its pages joined. `commanders` go on
+/// their own list; `main` holds main-board names only, never the maybeboard. A failure of the
+/// first page is a clear `AppError`, never a panic, and logs the url and the error; a page after
+/// the first that cannot be read is logged and the pages already read stand.
 #[utoipa::path(get, path = "/api/decks/{id}/combos", params(("id" = i64, Path)), responses((status = OK, body = Combos)))]
 pub async fn deck_combos(
     State(state): State<AppState>,
@@ -85,17 +92,56 @@ pub async fn deck_combos(
         "commanders": commanders.iter().map(|n| json!({ "card": n })).collect::<Vec<_>>(),
         "main": main.iter().map(|n| json!({ "card": n })).collect::<Vec<_>>(),
     });
-    let data = state
-        .outside
+    let pages = combo_pages(&state.outside, &body).await?;
+    let mut combos = parse(&pages, &in_deck);
+    combos.cards = combo_cards(&state, &combos, &deck.cards).await;
+    Ok(Json(combos))
+}
+
+/// The combos answer and the pages after it: the first ask, then the pages it names, up to ten,
+/// each asked with POST and the same body as the first, joined in order. An address that is not
+/// Commander Spellbook's own over https is not followed. Only a failure of the first page is an
+/// error; a page after the first that cannot be read leaves the pages already read, and `more`
+/// says the lists are not all of it.
+async fn combo_pages(outside: &Outside, body: &Value) -> AppResult<Vec<Value>> {
+    let first = outside
         .json(
-            Request::post(Source::CommanderSpellbook, API, body, ONE_DAY),
+            Request::post(Source::CommanderSpellbook, API, body.clone(), ONE_DAY),
             Freshness::Page,
         )
         .await
         .inspect_err(|e| tracing::warn!("Commander Spellbook {API}: {e}"))?;
-    let mut combos = parse(&data, &in_deck);
-    combos.cards = combo_cards(&state, &combos, &deck.cards).await;
-    Ok(Json(combos))
+    let mut pages = vec![first];
+    for _ in 0..MAX_NEXT_PAGES {
+        let Some(url) = pages.last().and_then(next_url).map(str::to_owned) else {
+            break;
+        };
+        if !followable(&url) {
+            break;
+        }
+        let page = match outside
+            .json(
+                Request::post(
+                    Source::CommanderSpellbook,
+                    url.clone(),
+                    body.clone(),
+                    ONE_DAY,
+                ),
+                Freshness::Page,
+            )
+            .await
+        {
+            Ok(page) => page,
+            Err(e) => {
+                // A page after the first that cannot be read leaves the pages already read: the
+                // lists stand, and `more` says they are not all of it.
+                tracing::warn!("Commander Spellbook {url}: {e}");
+                break;
+            }
+        };
+        pages.push(page);
+    }
+    Ok(pages)
 }
 
 /// Every distinct card name used by any combo, as a card view. Cards already in the deck come from
@@ -129,17 +175,10 @@ async fn combo_cards(
         }
     }
     if !needing.is_empty() {
-        let lines: Vec<Line> = needing
-            .iter()
-            .map(|name| Line::named(name, Board::Main))
-            .collect();
-        if let Ok(found) = scryfall::resolve(&state.outside, &lines).await {
-            cards.extend(
-                found
-                    .into_iter()
-                    .filter_map(Result::ok)
-                    .map(|c| scryfall::view(&c)),
-            );
+        // The card the batch answers with is the card shown, however the printing it picks: the
+        // window shows a picture and text only, so no nicer printing is asked for.
+        if let Ok(found) = scryfall::by_names(&state.outside, &needing).await {
+            cards.extend(found.iter().map(scryfall::view));
         }
     }
     cards
@@ -236,19 +275,47 @@ fn combo(v: &Value, in_deck: &HashSet<String>, almost: bool) -> Combo {
     }
 }
 
-/// `results.included` and `results.almostIncluded` into our lists; every other list is ignored.
-fn parse(data: &Value, in_deck: &HashSet<String>) -> Combos {
-    let results = data.get("results").cloned().unwrap_or(Value::Null);
-    let read = |key: &str, almost: bool| -> Vec<Combo> {
-        list(&results, key)
-            .iter()
-            .map(|c| combo(c, in_deck, almost))
-            .collect()
-    };
+/// The address of the next page, when the answer names one.
+fn next_url(answer: &Value) -> Option<&str> {
+    answer
+        .get("next")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Whether a next page's address may be followed: https, on backend.commanderspellbook.com and
+/// no other, whatever the answer says.
+fn followable(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| {
+        url.scheme() == "https" && url.host_str() == Some("backend.commanderspellbook.com")
+    })
+}
+
+/// Every page's `results.included` and `results.almostIncluded` into our lists, joined in page
+/// order; every other list is ignored. `more` says the last page still named a next one.
+fn parse(pages: &[Value], in_deck: &HashSet<String>) -> Combos {
+    let mut included = Vec::new();
+    let mut almost = Vec::new();
+    for page in pages {
+        let results = page.get("results").cloned().unwrap_or(Value::Null);
+        included.extend(
+            list(&results, "included")
+                .iter()
+                .map(|c| combo(c, in_deck, false)),
+        );
+        almost.extend(
+            list(&results, "almostIncluded")
+                .iter()
+                .map(|c| combo(c, in_deck, true)),
+        );
+    }
+    let more = pages.last().is_some_and(|last| next_url(last).is_some());
     Combos {
-        included: read("included", false),
-        almost: read("almostIncluded", true),
+        included,
+        almost,
         cards: Vec::new(),
+        more,
     }
 }
 
@@ -305,7 +372,7 @@ mod tests {
     #[test]
     fn a_sample_response_becomes_the_two_lists() {
         let deck = in_deck(&["Sol Ring", "Mox Jet"]);
-        let combos = parse(&data(), &deck);
+        let combos = parse(&[data()], &deck);
 
         assert_eq!(combos.included.len(), 1);
         let inc = &combos.included[0];
@@ -349,14 +416,14 @@ mod tests {
     #[test]
     fn a_missing_card_is_reported_and_matched_case_insensitively() {
         let deck = in_deck(&["MOX JET"]);
-        let combos = parse(&data(), &deck);
+        let combos = parse(&[data()], &deck);
         assert_eq!(combos.almost[0].id, "c2");
         assert_eq!(combos.almost[0].missing, Some("Dark Ritual".to_owned()));
     }
 
     #[test]
     fn combo_card_names_are_distinct_in_first_seen_order() {
-        let combos = parse(&data(), &in_deck(&["Sol Ring", "Mox Jet"]));
+        let combos = parse(&[data()], &in_deck(&["Sol Ring", "Mox Jet"]));
         assert_eq!(
             combo_card_names(&combos),
             vec![
@@ -388,14 +455,159 @@ mod tests {
 
     #[test]
     fn other_lists_are_ignored_and_a_bare_response_is_empty() {
-        let combos = parse(&json!({}), &in_deck(&[]));
+        let combos = parse(&[json!({})], &in_deck(&[]));
         assert_eq!(combos.included, Vec::<Combo>::new());
         assert_eq!(combos.almost, Vec::<Combo>::new());
         let only_other = parse(
-            &json!({ "results": { "couldBeIncluded": [ { "id": "z" } ] } }),
+            &[json!({ "results": { "couldBeIncluded": [ { "id": "z" } ] } })],
             &in_deck(&[]),
         );
         assert_eq!(only_other.included, Vec::<Combo>::new());
         assert_eq!(only_other.almost, Vec::<Combo>::new());
+    }
+
+    /// The pages of one answer, joined in page order; a page still naming a next one says so.
+    #[test]
+    fn the_pages_are_joined_and_a_next_one_left_says_more() {
+        let deck = in_deck(&["Sol Ring"]);
+        let first = json!({
+            "results": { "included": [ { "id": "c1", "uses": [ { "card": { "name": "Sol Ring" } } ] } ] },
+            "next": "https://backend.commanderspellbook.com/find-my-combos?offset=100",
+        });
+        let second = json!({
+            "results": { "almostIncluded": [ { "id": "c2", "uses": [ { "card": { "name": "Dark Ritual" } } ] } ] },
+        });
+        let combos = parse(&[first, second], &deck);
+        assert_eq!(combos.included.len(), 1);
+        assert_eq!(combos.included[0].id, "c1");
+        assert_eq!(combos.almost.len(), 1);
+        assert_eq!(combos.almost[0].id, "c2");
+        // The last page names no next: the lists are all of it.
+        assert!(!combos.more);
+        // A last page that still names a next one: there are more combos than the lists show.
+        let more = parse(
+            &[json!({ "results": {}, "next": "https://backend.commanderspellbook.com/x" })],
+            &deck,
+        );
+        assert!(more.more);
+        let none = parse(&[json!({ "results": {} })], &deck);
+        assert!(!none.more);
+    }
+
+    /// The next page's address is followed only on Commander Spellbook over https.
+    #[test]
+    fn a_next_address_is_read_and_followed_only_on_commander_spellbook() {
+        assert_eq!(
+            next_url(
+                &json!({ "next": " https://backend.commanderspellbook.com/find-my-combos?offset=1 " })
+            ),
+            Some("https://backend.commanderspellbook.com/find-my-combos?offset=1")
+        );
+        assert_eq!(next_url(&json!({ "next": "   " })), None);
+        assert_eq!(next_url(&json!({ "next": null })), None);
+        assert_eq!(next_url(&json!({})), None);
+        assert!(followable(
+            "https://backend.commanderspellbook.com/find-my-combos?offset=1"
+        ));
+        assert!(!followable("http://backend.commanderspellbook.com/x"));
+        assert!(!followable(
+            "https://backend.commanderspellbook.com.evil.example/x"
+        ));
+        assert!(!followable("https://evil.example/x"));
+        assert!(!followable("not a url"));
+    }
+
+    /// A store with nothing kept, and the outside that reads it, for the tests that stand an
+    /// answer in it.
+    async fn store() -> (tempfile::TempDir, sqlx::SqlitePool, Outside) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(dir.path()).await.unwrap();
+        let outside = Outside::new(db.clone()).unwrap();
+        (dir, db, outside)
+    }
+
+    /// Stands a Commander Spellbook answer in the store for this address and body, under the key
+    /// the ask goes out with. `answer` is stored as it comes: an answer that is no JSON makes the
+    /// ask fail to read it.
+    async fn seed_page(db: &sqlx::SqlitePool, url: &str, body: &Value, answer: &str) {
+        let req = Request::post(Source::CommanderSpellbook, url, body.clone(), ONE_DAY);
+        sqlx::query(
+            "INSERT INTO outside_cache (source, key, body, fetched_at, expires_at) VALUES ('commander-spellbook', ?, ?, 1, ?)",
+        )
+        .bind(req.cache_key())
+        .bind(answer)
+        .bind(crate::time::now() + 3600)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    /// The two pages asked with the same body, joined: the next address is asked with POST and
+    /// the deck, as the first ask is.
+    #[tokio::test]
+    async fn the_two_pages_are_asked_with_the_same_body_and_joined() {
+        let (_dir, db, outside) = store().await;
+        let body = json!({ "commanders": [ { "card": "Sol Ring" } ], "main": [] });
+        let next = "https://backend.commanderspellbook.com/find-my-combos?offset=100";
+        seed_page(
+            &db,
+            API,
+            &body,
+            &json!({
+                "results": { "included": [ { "id": "c1", "uses": [ { "card": { "name": "Sol Ring" } } ] } ] },
+                "next": next,
+            })
+            .to_string(),
+        )
+        .await;
+        seed_page(
+            &db,
+            next,
+            &body,
+            &json!({
+                "results": { "almostIncluded": [ { "id": "c2", "uses": [ { "card": { "name": "Dark Ritual" } } ] } ] },
+            })
+            .to_string(),
+        )
+        .await;
+        let pages = combo_pages(&outside, &body).await.unwrap();
+        assert_eq!(pages.len(), 2);
+        let combos = parse(&pages, &in_deck(&["Sol Ring"]));
+        assert_eq!(combos.included.len(), 1);
+        assert_eq!(combos.included[0].id, "c1");
+        assert_eq!(combos.almost.len(), 1);
+        assert_eq!(combos.almost[0].id, "c2");
+        // The last page names no next: the lists are all of it.
+        assert!(!combos.more);
+    }
+
+    /// A page after the first that cannot be read leaves the pages already read and says `more`;
+    /// only a failure of the first page is an error.
+    #[tokio::test]
+    async fn a_page_that_cannot_be_read_leaves_the_pages_read_and_says_more() {
+        let (_dir, db, outside) = store().await;
+        let body = json!({ "commanders": [], "main": [] });
+        let next = "https://backend.commanderspellbook.com/find-my-combos?offset=100";
+        seed_page(
+            &db,
+            API,
+            &body,
+            &json!({
+                "results": { "included": [ { "id": "c1", "uses": [ { "card": { "name": "Sol Ring" } } ] } ] },
+                "next": next,
+            })
+            .to_string(),
+        )
+        .await;
+        // The next page stands in the store as no JSON: the ask cannot read it, and fails without
+        // reaching the network.
+        seed_page(&db, next, &body, "this is not json").await;
+        let pages = combo_pages(&outside, &body).await.unwrap();
+        assert_eq!(pages.len(), 1);
+        let combos = parse(&pages, &in_deck(&[]));
+        assert_eq!(combos.included.len(), 1);
+        assert_eq!(combos.included[0].id, "c1");
+        // The page that could not be read leaves `more` true: the lists are not all of it.
+        assert!(combos.more);
     }
 }

@@ -147,32 +147,34 @@ export function Roles() {
       </div>
       <AlertDialog open={renaming !== null} onOpenChange={(open) => !open && setRenaming(null)}>
         <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Rename {renaming?.name}?</AlertDialogTitle>
-            <AlertDialogDescription>Its users keep the role.</AlertDialogDescription>
-          </AlertDialogHeader>
-          <Input
-            aria-label={`New name for the role ${renaming?.name}`}
-            className="h-8 max-md:text-base"
-            autoComplete="off"
-            spellCheck={false}
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-          />
-          {rename.isError ? <Notice tone="bad">{errorText(rename.error)}</Notice> : null}
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            {/* The dialog stays open on a refusal, so the name can be corrected. */}
-            <AlertDialogAction
-              onClick={(e) => {
-                e.preventDefault()
-                if (renaming && newName.trim() && !rename.isPending)
-                  rename.mutate({ id: renaming.id, name: newName.trim() })
-              }}
-            >
-              Rename
-            </AlertDialogAction>
-          </AlertDialogFooter>
+          {/* The form, as the deck windows do: Enter in the name saves it, as the button does. */}
+          <form
+            className="grid gap-4"
+            onSubmit={(e) => {
+              e.preventDefault()
+              // The dialog stays open on a refusal, so the name can be corrected.
+              if (renaming && newName.trim() && !rename.isPending)
+                rename.mutate({ id: renaming.id, name: newName.trim() })
+            }}
+          >
+            <AlertDialogHeader>
+              <AlertDialogTitle>Rename {renaming?.name}?</AlertDialogTitle>
+              <AlertDialogDescription>Its users keep the role.</AlertDialogDescription>
+            </AlertDialogHeader>
+            <Input
+              aria-label={`New name for the role ${renaming?.name}`}
+              className="h-8 max-md:text-base"
+              autoComplete="off"
+              spellCheck={false}
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+            />
+            {rename.isError ? <Notice tone="bad">{errorText(rename.error)}</Notice> : null}
+            <AlertDialogFooter>
+              <AlertDialogCancel type="button">Cancel</AlertDialogCancel>
+              <Button type="submit">Rename</Button>
+            </AlertDialogFooter>
+          </form>
         </AlertDialogContent>
       </AlertDialog>
       <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>

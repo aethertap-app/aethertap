@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ME, type Me } from '@/lib/api'
 import { LAYOUTS, type GameFacing } from '@/lib/game'
-import { LIVE_GAMES, TOO_MANY_GAMES, type LiveGame } from '@/lib/live-games'
+import { LIVE_GAMES, type LiveGame } from '@/lib/live-games'
 import { GameWalk, LayoutPicture } from '@/pages/game-walk'
 
 const me: Me = {
@@ -12,6 +12,7 @@ const me: Me = {
   needs_code: false,
   must_change_password: false,
   must_set_totp: false,
+  id: 1,
   username: 'dana',
   is_admin: true,
   must_choose_name: false,
@@ -24,6 +25,10 @@ function stubStorage(): void {
     getItem: (k: string) => store.get(k) ?? null,
     setItem: (k: string, v: string) => void store.set(k, String(v)),
     removeItem: (k: string) => void store.delete(k),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size
+    },
   })
 }
 /** The screen as it renders once the lists have arrived. */
@@ -32,7 +37,10 @@ function renderScreen(hosted = 0): string {
   client.setQueryData(ME, me)
   client.setQueryData(
     LIVE_GAMES,
-    Array.from({ length: hosted }, () => ({ is_host: true }) as LiveGame),
+    Array.from(
+      { length: hosted },
+      (_, i) => ({ device_id: `g${i}`, is_host: true, seats: [] as LiveGame['seats'] }) as LiveGame,
+    ),
   )
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
@@ -67,14 +75,11 @@ describe('the New game screen', () => {
     expect(html).not.toContain('Five end bottom, 5 players. Start the game')
     expect(html).not.toContain('Three sides, 3 players. Start the game')
   })
-  it('starts nothing while the user has ten games in progress, and says why', () => {
+  it('starts nothing while the user has ten games in progress', () => {
     stubStorage()
     const pictures = (html: string) => html.match(/<button[^>]*Start the game"[^>]*>/g) ?? []
-    expect(renderScreen(9)).not.toContain(TOO_MANY_GAMES)
     expect(pictures(renderScreen(9)).some((b) => b.includes(' disabled=""'))).toBe(false)
     const html = renderScreen(10)
-    expect(html).toContain(TOO_MANY_GAMES)
-    expect(html).toContain('href="/games"')
     expect(pictures(html).length).toBeGreaterThan(0)
     expect(pictures(html).every((b) => b.includes(' disabled=""'))).toBe(true)
   })

@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { PrintQueuePanel } from '@/components/print-queue'
+import { PrintQueuePanel, StoppedReason } from '@/components/print-queue'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { DECKS, type DeckSummary } from '@/lib/decks'
 import { PRINT_QUEUE, exportPrints, type QueuePrint, type QueueSteps } from '@/lib/print-queue'
@@ -32,10 +32,10 @@ const bed: DeckSummary = {
   tags: [],
 }
 
-/** The panel as it renders with the given queue and decks. */
-function renderPanel(queue: QueuePrint[], decks: DeckSummary[] = [bed]): string {
+/** The panel as it renders with the given queue and decks; `null` leaves the queue unread. */
+function renderPanel(queue: QueuePrint[] | null, decks: DeckSummary[] = [bed]): string {
   const client = new QueryClient()
-  client.setQueryData(PRINT_QUEUE, queue)
+  if (queue) client.setQueryData(PRINT_QUEUE, queue)
   client.setQueryData(DECKS, decks)
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
@@ -49,6 +49,33 @@ function renderPanel(queue: QueuePrint[], decks: DeckSummary[] = [bed]): string 
 }
 
 describe('the Print queue panel', () => {
+  it('does not say the queue is empty while it is read', () => {
+    const html = renderPanel(null)
+    expect(html).toContain('Reading the queue')
+    expect(html).not.toContain('Nothing in the queue')
+    expect(html).not.toContain('Export queue')
+  })
+
+  it('says why when the queue cannot be read, instead of an empty queue', () => {
+    const client = new QueryClient()
+    // A read that failed after one that worked; the panel says why, not that the queue is empty.
+    client
+      .getQueryCache()
+      .build(client, { queryKey: PRINT_QUEUE })
+      .setState({ status: 'error', error: new Error('Could not reach the server'), data: [] })
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <TooltipProvider>
+            <PrintQueuePanel />
+          </TooltipProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(html).toContain('Could not reach the server')
+    expect(html).not.toContain('Nothing in the queue')
+  })
+
   it('says so in one line and offers no Export while nothing is queued', () => {
     const html = renderPanel([])
     expect(html).toContain('Print queue')
@@ -133,5 +160,15 @@ describe('the Print queue panel', () => {
     // The print stays queued, and the queue can be tried again.
     expect(html).toContain('Bad sheet')
     expect(html).toContain('Export queue')
+  })
+})
+
+describe('the reason an export stopped', () => {
+  it('lists the cards apart at "; ", which no card name holds', () => {
+    const html = renderToStaticMarkup(<StoppedReason text="No art to print for: Krenko, Mob Boss; Sol Ring" />)
+    expect(html).toContain('No art to print for:')
+    // One card whose name holds a comma stays one line.
+    expect(html).toContain('Krenko, Mob Boss')
+    expect(html).toContain('>Sol Ring</span>')
   })
 })

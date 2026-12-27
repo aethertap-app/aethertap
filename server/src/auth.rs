@@ -55,19 +55,45 @@ pub(crate) fn counted_as(ip: IpAddr) -> IpAddr {
     }
 }
 
-type StrikeKey = (IpAddr, Option<String>);
+type StrikeKey = (Option<IpAddr>, Option<String>);
 
 /// What an attempt is counted under: the address alone, and the address with the account it names,
 /// whatever the name's case, as the sign in matches it. A name is cut short, so a huge one costs
 /// no memory.
 fn strike_keys(ip: IpAddr, username: Option<&str>) -> Vec<StrikeKey> {
     let ip = counted_as(ip);
-    let mut keys = vec![(ip, None)];
+    let mut keys = vec![(Some(ip), None)];
     if let Some(name) = username {
-        let name = name.chars().take(64).collect::<String>();
-        keys.push((ip, Some(name.to_ascii_lowercase())));
+        keys.push((Some(ip), Some(short_name(name))));
     }
     keys
+}
+
+/// The account alone, whatever the address: two factor code tries are counted under it once the
+/// password was right, so many addresses cannot guess one account's codes quickly.
+fn account_key(username: &str) -> StrikeKey {
+    (None, Some(short_name(username)))
+}
+
+/// The name as the keys keep it: cut short, and whatever its case.
+fn short_name(name: &str) -> String {
+    name.chars()
+        .take(64)
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+/// Counts one try under one key: past the free ones, the wait doubles up to the cap.
+fn tally(map: &mut HashMap<StrikeKey, Strikes>, key: StrikeKey, now: Instant) {
+    let strikes = map.entry(key).or_insert(Strikes {
+        failures: 0,
+        blocked_until: now,
+    });
+    strikes.failures += 1;
+    if strikes.failures > FREE_ATTEMPTS {
+        let doublings = (strikes.failures - FREE_ATTEMPTS - 1).min(20);
+        strikes.blocked_until = now + Duration::from_secs(1u64 << doublings).min(MAX_WAIT);
+    }
 }
 
 #[derive(Clone)]
@@ -120,18 +146,42 @@ impl Auth {
             });
         }
         for key in keys {
-            let strikes = map.entry(key).or_insert(Strikes {
-                failures: 0,
-                blocked_until: now,
-            });
-            strikes.failures += 1;
-            if strikes.failures > FREE_ATTEMPTS {
-                let doublings = (strikes.failures - FREE_ATTEMPTS - 1).min(20);
-                let wait = Duration::from_secs(1u64 << doublings).min(MAX_WAIT);
-                strikes.blocked_until = now + wait;
-            }
+            tally(&mut map, key, now);
         }
         Ok(())
+    }
+
+    /// Counts a two factor code try under the account alone. It is reached only after the
+    /// password was right, so a stranger cannot hold the owner out of it, and a full sign in
+    /// clears it. A passkey sign in never comes here.
+    pub(crate) fn admit_code(&self, username: &str) -> AppResult<()> {
+        let mut map = self
+            .throttle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = Instant::now();
+        if map.len() > 10_000 {
+            map.retain(|_, s| s.blocked_until > now);
+        }
+        let key = account_key(username);
+        if let Some(strikes) = map.get(&key)
+            && strikes.blocked_until > now
+        {
+            return Err(AppError::TooMany {
+                retry_after_secs: (strikes.blocked_until - now).as_secs().max(1),
+            });
+        }
+        tally(&mut map, key, now);
+        Ok(())
+    }
+
+    /// Forgets the account's code tries, on a full sign in.
+    pub(crate) fn clear_code(&self, username: &str) {
+        let mut map = self
+            .throttle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.remove(&account_key(username));
     }
 
     /// Forgets the attempts of an address and of the one account that just proved itself.
@@ -172,12 +222,15 @@ impl Auth {
     }
 
     pub(crate) async fn hash(&self, password: String) -> AppResult<String> {
-        let _permit = self
-            .hashing
-            .acquire()
+        // The permit travels with the work, as a backup's key derivation takes it: a visitor
+        // who hangs up drops the request, not the check, and the limit still holds.
+        let permit = self
+            .hashing()
+            .acquire_owned()
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
         tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             let hash: PasswordHash = Argon2::default()
                 .hash_password(password.as_bytes())
                 .map_err(|e| AppError::Internal(e.to_string()))?;
@@ -195,12 +248,14 @@ impl Auth {
 
     /// Whether the password matches, and whether its hash uses older parameters.
     async fn verify(&self, password: String, stored: String) -> AppResult<(bool, bool)> {
-        let _permit = self
-            .hashing
-            .acquire()
+        // The permit travels with the work, as in `hash`: a hung up request does not free it.
+        let permit = self
+            .hashing()
+            .acquire_owned()
             .await
             .map_err(|e| AppError::Internal(e.to_string()))?;
         tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             let parsed =
                 PasswordHash::new(&stored).map_err(|e| AppError::Internal(e.to_string()))?;
             let ok = Argon2::default()
@@ -494,12 +549,15 @@ const DEVICE_NAME_MAX: usize = 60;
 /// requires it and they have none. `device` is the name the sign in gave its device, if it gave
 /// one: its row is written in the same transaction as the session, and a name that is empty once
 /// trimmed writes none. A long name is cut to the cap; neither a long nor an empty name refuses
-/// the sign in.
+/// the sign in. `checked` is the password hash the caller just checked: the session starts only
+/// while that hash still stands, so a password changed or reset meanwhile ends this sign in
+/// rather than outliving the change.
 pub(crate) async fn start_session(
     db: &SqlitePool,
     user_id: i64,
     headers: &HeaderMap,
     device: Option<String>,
+    checked: &str,
 ) -> AppResult<(HeaderValue, Hold)> {
     let mut bytes = [0u8; 32];
     rand::fill(&mut bytes);
@@ -518,13 +576,14 @@ pub(crate) async fn start_session(
            SELECT ?, u.id, ?, ?, ?, u.totp_secret IS NULL AND EXISTS (
                       SELECT 1 FROM settings WHERE key = 'require_totp' AND value = 'true'
                   )
-             FROM users u WHERE u.id = ?
+             FROM users u WHERE u.id = ? AND u.password_hash = ?
            RETURNING totp_due AS "totp_due: bool""#,
         hash,
         at,
         at,
         expires,
-        user_id
+        user_id,
+        checked
     )
     .fetch_optional(&mut *tx)
     .await?
@@ -610,6 +669,8 @@ pub struct Me {
     status: Status,
     #[serde(flatten)]
     pending: Pending,
+    /// The signed in user's number; none when signed out, as the name is.
+    id: Option<i64>,
     /// The signed in user's name; none when signed out.
     username: Option<String>,
     is_admin: bool,
@@ -639,30 +700,10 @@ fn signed_out_me() -> Me {
             must_choose_name: false,
             must_set_totp: false,
         },
+        id: None,
         username: None,
         is_admin: false,
         look: None,
-    }
-}
-
-/// The Me a fully signed in session reports, for a sign-in that is not the password route's.
-pub(crate) fn signed_in(
-    username: String,
-    is_admin: bool,
-    must_choose_name: bool,
-    look: Look,
-    hold: Hold,
-) -> Me {
-    Me {
-        status: Status::IN,
-        pending: Pending {
-            must_change_password: false,
-            must_choose_name,
-            must_set_totp: hold == Hold::Totp,
-        },
-        username: Some(username),
-        is_admin,
-        look: Some(look),
     }
 }
 
@@ -677,26 +718,7 @@ fn with_cookie(body: Me, cookie: HeaderValue) -> Response {
 pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
     let me = match current_session(&state.db, &headers).await? {
         Some((s, cookie)) => {
-            let row = sqlx::query!(
-                r#"SELECT username, look, (id = 1 AND name_confirmed = 0) AS "must_choose_name: bool"
-                   FROM users WHERE id = ?"#,
-                s.user_id
-            )
-            .fetch_optional(&state.db)
-            .await?;
-            let must_choose_name = row.as_ref().is_some_and(|r| r.must_choose_name);
-            let look = row.as_ref().map(|r| stored_look(&r.look)).transpose()?;
-            let body = Me {
-                status: Status::IN,
-                pending: Pending {
-                    must_change_password: s.hold == Hold::Password,
-                    must_choose_name,
-                    must_set_totp: s.hold == Hold::Totp,
-                },
-                username: row.map(|r| r.username),
-                is_admin: s.is_admin,
-                look,
-            };
+            let body = claimed_me(&state.db, s.user_id, s.hold).await?;
             return Ok(match cookie {
                 Some(c) => with_cookie(body, c),
                 None => Json(body).into_response(),
@@ -752,7 +774,7 @@ pub async fn sign_in(
     };
     let (ok, outdated) = state
         .auth
-        .verify(body.password.clone(), row.password_hash)
+        .verify(body.password.clone(), row.password_hash.clone())
         .await?;
     if !ok {
         return Err(AppError::SignInRefused(WRONG_PASSWORD));
@@ -775,41 +797,46 @@ pub async fn sign_in(
                     must_choose_name: row.must_choose_name,
                     must_set_totp: false,
                 },
+                id: Some(row.id),
                 username: Some(row.username),
                 is_admin: row.is_admin,
                 look: Some(look),
             })
             .into_response());
         };
+        // The code is tried under the account alone as well as the address: many addresses
+        // cannot guess one account's codes quickly.
+        state.auth.admit_code(&row.username)?;
         if !crate::totp::verify_and_spend(&state.db, row.id, &secret, code).await? {
             return Err(AppError::SignInRefused("Wrong code"));
         }
     }
     state.auth.clear(ip, Some(&row.username));
+    state.auth.clear_code(&row.username);
+    // The session starts only over the hash just checked, so a password changed or reset
+    // meanwhile ends this sign in; the late rehash writes only while the old hash still
+    // stands, so it cannot put an old password back after an upgrade.
+    let (cookie, hold) =
+        start_session(&state.db, row.id, &headers, body.device, &row.password_hash).await?;
     if outdated && !row.must_change {
         let hash = state.auth.hash(body.password).await?;
         sqlx::query!(
-            "UPDATE users SET password_hash = ? WHERE id = ?",
+            "UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?",
             hash,
-            row.id
+            row.id,
+            row.password_hash
         )
         .execute(&state.db)
         .await?;
     }
-    let (cookie, hold) = start_session(&state.db, row.id, &headers, body.device).await?;
-    let look = stored_look(&row.look)?;
+    // A session that still owes a real password is held for it, as `me` reads the hold.
+    let hold = if row.must_change {
+        Hold::Password
+    } else {
+        hold
+    };
     Ok(with_cookie(
-        Me {
-            status: Status::IN,
-            pending: Pending {
-                must_change_password: row.must_change,
-                must_choose_name: row.must_choose_name,
-                must_set_totp: hold == Hold::Totp && !row.must_change,
-            },
-            username: Some(row.username),
-            is_admin: row.is_admin,
-            look: Some(look),
-        },
+        claimed_me(&state.db, row.id, hold).await?,
         cookie,
     ))
 }
@@ -1012,15 +1039,17 @@ pub async fn set_password(
     // Every other session of this user ends; the others keep theirs.
     end_sessions(&mut tx, session.user_id).await?;
     tx.commit().await?;
-    let (cookie, hold) = start_session(&state.db, session.user_id, &headers, device).await?;
+    // The fresh session starts over the hash just written.
+    let (cookie, hold) = start_session(&state.db, session.user_id, &headers, device, &hash).await?;
     Ok(with_cookie(
         claimed_me(&state.db, session.user_id, hold).await?,
         cookie,
     ))
 }
 
-/// The Me of a user whose password is set: the answer of the routes that leave one signed in.
-async fn claimed_me(db: &SqlitePool, user_id: i64, hold: Hold) -> AppResult<Me> {
+/// The Me a signed-in session reports, read from the database: the answer of the routes that
+/// leave one signed in, and of the sign ins.
+pub(crate) async fn claimed_me(db: &SqlitePool, user_id: i64, hold: Hold) -> AppResult<Me> {
     let row = sqlx::query!(
         r#"SELECT u.username, u.look,
                   u.role_id = 1 AS "is_admin: bool",
@@ -1034,10 +1063,11 @@ async fn claimed_me(db: &SqlitePool, user_id: i64, hold: Hold) -> AppResult<Me> 
     Ok(Me {
         status: Status::IN,
         pending: Pending {
-            must_change_password: false,
+            must_change_password: hold == Hold::Password,
             must_choose_name: row.must_choose_name,
             must_set_totp: hold == Hold::Totp,
         },
+        id: Some(user_id),
         username: Some(row.username),
         is_admin: row.is_admin,
         look: Some(stored_look(&row.look)?),
@@ -1159,7 +1189,7 @@ mod tests {
         {
             let mut map = auth.throttle.lock().unwrap();
             map.insert(
-                (ip, None),
+                (Some(ip), None),
                 Strikes {
                     failures: 40,
                     blocked_until: Instant::now(),
@@ -1168,8 +1198,104 @@ mod tests {
         }
         assert!(auth.admit(ip, None).is_ok());
         let map = auth.throttle.lock().unwrap();
-        let wait = map[&(ip, None)].blocked_until - Instant::now();
+        let wait = map[&(Some(ip), None)].blocked_until - Instant::now();
         assert!(wait <= MAX_WAIT && Some(wait) > MAX_WAIT.checked_sub(Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn code_tries_count_under_the_account_alone() {
+        let auth = Auth::default();
+        // Many addresses guess at one account: each address is spent fresh, the account is not.
+        for i in 0..20 {
+            let ip: IpAddr = format!("10.0.1.{i}").parse().unwrap();
+            assert!(auth.admit(ip, Some("admin")).is_ok());
+        }
+        // The code tries under the account: the free ones, then the wait, whatever the case.
+        for _ in 0..FREE_ATTEMPTS {
+            assert!(auth.admit_code("admin").is_ok());
+        }
+        assert!(auth.admit_code("admin").is_ok());
+        assert!(matches!(
+            auth.admit_code("ADMIN"),
+            Err(AppError::TooMany {
+                retry_after_secs: 1
+            })
+        ));
+        // A full sign in clears it, and the next try starts fresh.
+        auth.clear_code("admin");
+        assert!(auth.admit_code("admin").is_ok());
+    }
+
+    /// Waits until the semaphore has `want` permits free, or a good while passes.
+    async fn wait_for_permit(auth: &Auth, want: usize) {
+        for _ in 0..800 {
+            if auth.hashing().available_permits() == want {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the permit never came back");
+    }
+
+    #[tokio::test]
+    async fn a_hung_up_check_does_not_free_its_permit() {
+        let auth = Arc::new(Auth::default());
+        // One permit is held from outside, so a check can take only one.
+        let semaphore = auth.hashing();
+        let held = semaphore.acquire().await.unwrap();
+        // A hash is asked; it takes the last permit and starts its work.
+        let a = Arc::clone(&auth);
+        let work = tokio::spawn(async move { a.hash(one_time_password()).await });
+        wait_for_permit(&auth, 0).await;
+        // The visitor hangs up: the task is dropped while its work runs. The work is not
+        // stopped, so its permit is not free yet; when the work ends, it comes back.
+        work.abort();
+        assert_eq!(auth.hashing().available_permits(), 0);
+        wait_for_permit(&auth, 1).await;
+        drop(held);
+        // The same holds for a password check.
+        let semaphore = auth.hashing();
+        let held = semaphore.acquire().await.unwrap();
+        let a = Arc::clone(&auth);
+        let work =
+            tokio::spawn(async move { a.verify(one_time_password(), DUMMY_HASH.to_owned()).await });
+        wait_for_permit(&auth, 0).await;
+        work.abort();
+        assert_eq!(auth.hashing().available_permits(), 0);
+        wait_for_permit(&auth, 1).await;
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn a_session_starts_only_over_the_hash_just_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(dir.path()).await.unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, must_change, created_at)
+             VALUES (2, 'gus', 'old-hash', 0, 1)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let headers = HeaderMap::new();
+        // The hash just checked still stands: a session starts.
+        let (_cookie, hold) = start_session(&db, 2, &headers, None, "old-hash")
+            .await
+            .unwrap();
+        assert_eq!(hold, Hold::None);
+        // The password changed meanwhile: the sign in that checked the old one is refused.
+        sqlx::query("UPDATE users SET password_hash = 'new-hash' WHERE id = 2")
+            .execute(&db)
+            .await
+            .unwrap();
+        let err = start_session(&db, 2, &headers, None, "old-hash")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::Unauthorized), "{err}");
+        // And the new hash starts a session of its own.
+        start_session(&db, 2, &headers, None, "new-hash")
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

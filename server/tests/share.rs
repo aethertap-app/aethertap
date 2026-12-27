@@ -1,6 +1,7 @@
 //! Sharing a deck as a code and QR, and importing one: the round trip, the owner only rule, and
 //! plain refusals. No test reaches Scryfall or any other service: codes are read back with the
 //! server's own reader, and a code that cannot be resolved is refused before any outside call.
+mod common;
 use std::net::SocketAddr;
 
 use aethertap::identity::CSRF_HEADER;
@@ -18,8 +19,6 @@ use serde_json::{self, Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-const PASSWORD: &str = "correct horse battery";
-
 /// One printing to put in the shared cards table, with its row of a deck.
 struct Seeded<'a> {
     id: &'a str,
@@ -34,14 +33,16 @@ struct Seeded<'a> {
 struct Instance {
     _dir: TempDir,
     state: AppState,
+    password: String,
 }
 impl Instance {
-    /// A fresh install whose admin account has `PASSWORD`.
+    /// A fresh install whose admin account has a random password.
     async fn new() -> Self {
         let dir = TempDir::new().unwrap();
         let state = aethertap::start(dir.path()).await.unwrap();
+        let password = common::password();
         let hash: PasswordHash = Argon2::default()
-            .hash_password(PASSWORD.as_bytes())
+            .hash_password(password.as_bytes())
             .unwrap();
         sqlx::query("UPDATE users SET password_hash = ?, must_change = ? WHERE id = 1")
             .bind(hash.to_string())
@@ -49,7 +50,11 @@ impl Instance {
             .execute(&state.db)
             .await
             .unwrap();
-        Self { _dir: dir, state }
+        Self {
+            _dir: dir,
+            state,
+            password,
+        }
     }
     fn router(&self) -> Router {
         http::app(self.state.clone())
@@ -59,7 +64,7 @@ impl Instance {
         self.router().oneshot(req).await.unwrap()
     }
     async fn sign_in(&self) -> String {
-        self.sign_in_as("admin", PASSWORD).await
+        self.sign_in_as("admin", &self.password).await
     }
     async fn sign_in_as(&self, username: &str, password: &str) -> String {
         let body = format!(r#"{{"username":"{username}","password":"{password}"}}"#);
@@ -305,7 +310,7 @@ async fn another_users_deck_answers_not_found() {
     let admin = instance.sign_in().await;
     let deck = instance.new_deck(&admin, "Mine").await;
     let member = instance
-        .member(&admin, "mallory", "another good pass")
+        .member(&admin, "mallory", &common::password())
         .await;
     let res = instance
         .send(get(&format!("/api/decks/{deck}/share"), Some(&member)))
@@ -471,7 +476,7 @@ async fn an_old_code_with_side_maybe_and_tokens_decodes_with_those_cards_skipped
             put_varint(&mut raw, u64::from(quantity));
         }
     }
-    let code = share::deflate(&raw).unwrap().text_code();
+    let code = share::deflate(&raw).unwrap();
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
     let res = instance
@@ -645,7 +650,7 @@ async fn an_import_keeps_the_codes_author_unless_it_is_the_importers_own() {
     assert_eq!(share::decode(&code).unwrap().author, "alpha");
     // Someone else imports it: the deck keeps the code's author.
     let mallory = instance
-        .member(&admin, "mallory", "another good pass")
+        .member(&admin, "mallory", &common::password())
         .await;
     let res = instance
         .send(with_cookie(

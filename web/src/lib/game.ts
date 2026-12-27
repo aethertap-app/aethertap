@@ -1,6 +1,7 @@
-/** The game on the device: one game per user, kept in localStorage. The table itself reads this; a
- * finished game is sent to the server to be kept, and one that cannot be reached waits on the
- * device. Pure data and functions, beside the seat layouts as data. */
+/** The games on the device: every game the user hosts, kept in localStorage under the user's id,
+ * each with what the server knows of it. The table itself reads these; a finished game is sent to
+ * the server to be kept, and one that cannot be reached waits on the device. Pure data and
+ * functions, beside the seat layouts as data. */
 
 import { useQuery } from '@tanstack/react-query'
 
@@ -61,10 +62,6 @@ export const COUNTER_KINDS = [
 ] as const
 
 export type CounterKind = (typeof COUNTER_KINDS)[number]
-
-/** The counter kinds that are Magic tokens, not counters: the first switch group the Counters
- * panel shows. */
-export const TOKEN_KINDS: readonly CounterKind[] = ['treasure', 'food', 'clue', 'blood']
 
 /** One counter a seat carries: its kind, the custom one's name, and its value. Poison and tax sit
  * here too, so the tile and the kept game show every counter in use; their values stay with the
@@ -171,7 +168,7 @@ export interface Seat {
   /** The panel's art, through `/img`; null for none. */
   art: string | null
   /** The deck the seat plays; null for a guest, who leads with their own commander. */
-  deck: { id: number; name: string; commander: string | null } | null
+  deck: { id: number; name: string } | null
   /** The commanders the seat leads with, by name; empty for none. Partners sit apart. */
   commanders: string[]
   life: number
@@ -225,6 +222,8 @@ export interface GameEvent {
   counter?: CounterKind
   /** For a custom counter event: its name at the time, for the history's word. */
   name?: string
+  /** For an out event that brings a seat back: the reason it was out, so Undo puts it back. */
+  out_by?: OutBy
 }
 
 /** The opening high roll a new game waits on: every seat's roll and the seat holding the highest
@@ -270,16 +269,16 @@ export interface Game {
   layout: string
   /** When the game started, in ms. */
   started_at: number
-  /** When the game last changed, in ms; stamped on every save so resuming can tell the device's
-   * game and the server's apart by which changed last. Games stored before this was kept have none. */
+  /** When the game last changed, in ms; games stored before the kept entry carried it. What the
+   * sender goes by now is the stored entry's `changed`. */
   updated_at?: number
   /** The turn the game is on; it starts at 1. */
   turn: number
   /** The seat whose turn it is; the opening high roll's winner starts it. Games stored before
    * this was kept load with 0. */
   active: number
-  /** The seat that started the game: the opening high roll's winner. The turn counts each time
-   * the active seat comes round to it (or to the next seat not out after it, when it is out).
+  /** The seat that started the game: the opening high roll's winner. The turn counts each time a
+   * pass steps onto or over it, on the seats walked from the active one to the next not out.
    * Games stored before this was kept load with `active`. */
   first: number
   /** The opening high roll waiting for one tap on the table's play button, or null once the game
@@ -487,11 +486,18 @@ export function changeLife(game: Game, seat: number, delta: number, at: number =
   const applied = life - current.life
   if (applied === 0) return game
   const seats = game.seats.map((s, i) => (i === seat ? { ...s, life } : s))
-  // The running change adds up: a life event within the window of the last one merges into it.
-  const last = game.history[game.history.length - 1]
+  // The running change adds up: the tap joins the seat's own last life line within the window of
+  // it, also when another seat's taps sit between. A line whose sum is 0 is dropped, so Undo has
+  // nothing of it to give back.
+  const at0 = game.history.findLastIndex((e) => e.what === 'life' && e.seat === seat)
+  const line = at0 === -1 ? undefined : game.history[at0]
   let history: GameEvent[]
-  if (last && last.what === 'life' && last.seat === seat && at - last.at < MERGE_MS) {
-    history = [...game.history.slice(0, -1), { ...last, at, delta: last.delta + applied }]
+  if (line !== undefined && at - line.at < MERGE_MS) {
+    const sum = line.delta + applied
+    history =
+      sum === 0
+        ? game.history.filter((_, i) => i !== at0)
+        : game.history.map((e, i) => (i === at0 ? { ...e, at, delta: sum } : e))
   } else {
     history = [...game.history, { at, turn: game.turn, seat, what: 'life' as const, delta: applied }]
   }
@@ -722,13 +728,16 @@ export function setWatch(game: Game, seat: number, from: number, commander: numb
   return changeDamage(next, seat, from, commander, -value)
 }
 
-/** A new game with a seat marked out, or tapped back in; coming back clears how it went out.
- * The game given is never touched. */
+/** A new game with a seat marked out, or tapped back in; coming back clears how it went out, and
+ * the event carries the reason with it, so Undo puts the reason back. The game given is never
+ * touched. */
 export function setOut(game: Game, seat: number, out: boolean, at: number = Date.now()): Game {
   const current = game.seats[seat]
   if (!current || current.out === out) return game
   const seats = game.seats.map((s, i) => (i === seat ? { ...s, out, out_by: null } : s))
-  const history = [...game.history, { at, turn: game.turn, seat, what: 'out' as const, delta: out ? 1 : 0 }]
+  const event: GameEvent = { at, turn: game.turn, seat, what: 'out', delta: out ? 1 : 0 }
+  if (!out && current.out_by !== null) event.out_by = current.out_by
+  const history = [...game.history, event]
   return { ...game, seats, history }
 }
 
@@ -763,35 +772,25 @@ export function setMarker(game: Game, marker: Marker, seat: number | null): Game
 }
 
 /** A new game with the turn passed clockwise to the next seat not out, as a history event that
- * names who now plays. The turn number goes up when the active seat comes round to `first`
- * again, or to the next seat not out after it when `first` is out. With no seat left to pass to
- * the game comes back as it is. The game given is never touched. */
+ * names who now plays. The turn number goes up when the pass steps onto or over the seat that
+ * started (`first`), on the seats walked from the active one to the next. With no seat left to
+ * pass to the game comes back as it is. The game given is never touched. */
 export function advanceTurn(game: Game, at: number = Date.now()): Game {
   const n = game.seats.length
   if (n === 0) return game
-  // The next seat not out, clockwise from the active one.
+  // The next seat not out, clockwise from the active one; the seats walked on the way are the
+  // ones the turn counts over, the out seats among them walked over too.
   let next = -1
+  let turn = game.turn
   for (let k = 1; k < n; k++) {
     const i = (game.active + k) % n
+    if (i === game.first) turn = game.turn + 1
     if (game.seats[i] && !game.seats[i].out) {
       next = i
       break
     }
   }
   if (next === -1) return game
-  // The seat the turn counts round to: `first` while it is in, else the next seat not out after
-  // it. The turn goes up when the active seat comes round to it.
-  let reference = game.first
-  if (game.seats[reference]?.out) {
-    for (let k = 1; k <= n; k++) {
-      const i = (reference + k) % n
-      if (game.seats[i] && !game.seats[i].out) {
-        reference = i
-        break
-      }
-    }
-  }
-  const turn = next === reference ? game.turn + 1 : game.turn
   // The active seat's turn clock stops with the turn: its running time goes into the seat, and a
   // clock that was running starts again on the seat now active.
   const elapsed = game.turn_since > 0 ? Math.max(0, at - game.turn_since) : 0
@@ -886,27 +885,75 @@ export function undoLast(game: Game): Game {
     if (kind === undefined) return game
     seat.counters = seat.counters.map((c) => (c.kind === kind ? { ...c, value: Math.max(0, c.value - last.delta) } : c))
   } else if (last.what === 'out') {
-    // The event carried the state the seat went to; undo goes back to the other one. A seat that
-    // comes back has no way of going out recorded.
+    // The event carried the state the seat went to; undo goes back to the other one. A Revive
+    // carries the reason the seat was out, so undoing it puts the reason back.
     seat.out = last.delta === 0
-    if (!seat.out) seat.out_by = null
+    seat.out_by = seat.out ? (last.out_by ?? null) : null
   }
   return { ...game, seats, history: game.history.slice(0, -1) }
 }
 
-const gameKey = (username: string) => `aethertap:game:${username}`
+/** One stored game with what the server knows of it. `changed` is this device's own moment of the
+ * last change made by a player; `base` the server's `updated_at` this copy came from or was last
+ * taken with, or null for a copy the server never answered to; `sent` whether the server has this
+ * very state. */
+export interface StoredGame {
+  game: Game
+  changed: number
+  base: number | null
+  sent: boolean
+}
 
-/** The stored game for a user, or null: nothing stored, or a value that does not parse. */
-export function loadGame(username: string): Game | null {
-  const raw = localStorage.getItem(gameKey(username))
-  if (raw === null) return null
-  let game: unknown
+const gameKey = (userId: number, gameId: string) => `aethertap:game:${userId}:${gameId}`
+const oldGameKey = (username: string) => `aethertap:game:${username}`
+const movedKey = (username: string) => `aethertap:moved:${username}`
+const writerKey = 'aethertap:writer'
+
+/** One stored entry as it is read back: a value that is not the shape of one is no entry, and the
+ * fields added after it was written start at their defaults. */
+function readEntry(value: string | null): StoredGame | null {
+  if (value === null) return null
+  let parsed: unknown
   try {
-    game = JSON.parse(raw)
+    parsed = JSON.parse(value)
   } catch {
     return null
   }
-  return readGame(game)
+  if (typeof parsed !== 'object' || parsed === null) return null
+  const e = parsed as StoredGame
+  const game = readGame(e.game)
+  if (game === null) return null
+  return {
+    game,
+    changed: typeof e.changed === 'number' ? e.changed : 0,
+    base: typeof e.base === 'number' ? e.base : null,
+    sent: e.sent === true,
+  }
+}
+
+/** Every stored game of the user, each with what the server knows of it, in the order the keys
+ * were made. A value that does not parse is no game and is left out. */
+export function loadGames(userId: number): StoredGame[] {
+  const prefix = `aethertap:game:${userId}:`
+  const stored: StoredGame[] = []
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i)
+    if (key === null || !key.startsWith(prefix)) continue
+    const entry = readEntry(localStorage.getItem(key))
+    if (entry !== null) stored.push(entry)
+  }
+  return stored
+}
+
+/** The stored entry for a game, or null: nothing stored, or a value that does not parse. */
+export function loadStored(userId: number, gameId: string): StoredGame | null {
+  return readEntry(localStorage.getItem(gameKey(userId, gameId)))
+}
+
+/** The stored game for a game at its own key, or null: nothing stored, or a value that does not
+ * parse. */
+export function loadGame(userId: number, gameId: string): Game | null {
+  return loadStored(userId, gameId)?.game ?? null
 }
 
 /** A game as it is read back, from the device's storage or from the server's answer: a value that
@@ -989,14 +1036,124 @@ function storedFacing(value: unknown): GameFacing {
   return value === 0 || value === 90 || value === 180 || value === 270 ? value : 'own'
 }
 
-export function saveGame(username: string, game: Game): void {
-  // Every save stamps the moment it was made, so resuming can tell the device's game and the
-  // server's apart by which changed last.
-  localStorage.setItem(gameKey(username), JSON.stringify({ ...game, updated_at: Date.now() }))
+/** Writes one stored entry. A write that throws (a full storage) is caught: the game goes on in
+ * memory, and a tap is never broken by the storage being full. */
+function writeEntry(userId: number, gameId: string, entry: StoredGame): void {
+  try {
+    localStorage.setItem(gameKey(userId, gameId), JSON.stringify(entry))
+  } catch {
+    // A full storage must not break a tap: the game goes on in memory.
+  }
 }
 
-export function clearGame(username: string): void {
-  localStorage.removeItem(gameKey(username))
+/** Keeps a player's change to a game: the moment it was made is this device's own now, and the
+ * server does not have this state yet. The copy's base stays as it was. */
+export function saveGame(userId: number, game: Game): void {
+  const before = loadStored(userId, game.id)
+  writeEntry(userId, game.id, { game, changed: Date.now(), base: before?.base ?? null, sent: false })
+}
+
+/** Keeps a change that is not a player's change, the turn clock stopping and starting: the game is
+ * stored as it is, and `changed` and `sent` stay as they were. */
+export function keepGame(userId: number, game: Game): void {
+  const before = loadStored(userId, game.id)
+  writeEntry(userId, game.id, {
+    game,
+    changed: before?.changed ?? Date.now(),
+    base: before?.base ?? null,
+    sent: before?.sent ?? false,
+  })
+}
+
+/** Keeps a copy taken from the server: the server has this very state, and its moment is the
+ * copy's base. `base` null when the answer carried no moment, as a kept answer in the app does. */
+export function takeGame(userId: number, game: Game, base: number | null): void {
+  writeEntry(userId, game.id, { game, changed: Date.now(), base, sent: true })
+}
+
+/** Records a send that went through: the server kept the state at its moment, the copy's new
+ * base. `changed` is the moment of the state that was sent; the copy is sent only while the stored
+ * `changed` is still that one, so a change made meanwhile is not sent. */
+export function markSent(userId: number, gameId: string, base: number, changed: number): void {
+  const before = loadStored(userId, gameId)
+  if (before === null) return
+  writeEntry(userId, gameId, { ...before, base, sent: before.changed === changed })
+}
+
+export function clearGame(userId: number, gameId: string): void {
+  localStorage.removeItem(gameKey(userId, gameId))
+}
+
+/** The random id this device's sends carry as the state's writer, made once and kept on the
+ * device. */
+export function writerId(): string {
+  try {
+    const kept = localStorage.getItem(writerKey)
+    if (kept !== null && kept !== '') return kept
+    const made = newId()
+    localStorage.setItem(writerKey, made)
+    return made
+  } catch {
+    // No storage to keep it in: a new one per send is no worse than none.
+    return newId()
+  }
+}
+
+/** Moves what is stored under the old keys, by the user's name, to the new ones, by the user's id:
+ * the stored game to its own key with `base` null and not sent, and the waiting list to the user's
+ * own. The old keys go once the move is whole, and a mark keeps it from running again over games
+ * made under the new keys; a move that cannot be written whole is tried again next time. Nothing a
+ * player has is lost. */
+export function migrateStored(userId: number, username: string): void {
+  try {
+    if (localStorage.getItem(movedKey(username)) !== null) return
+    const oldGame = localStorage.getItem(oldGameKey(username))
+    if (oldGame !== null) {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(oldGame)
+      } catch {
+        parsed = null
+      }
+      const game = readGame(parsed)
+      // A game already stored under the new keys stays; the old one is only a copy of it now.
+      if (game !== null && localStorage.getItem(gameKey(userId, game.id)) === null) {
+        // The old save stamped the moment it was made inside the game; it is the copy's changed.
+        const stamped = typeof parsed === 'object' && parsed !== null ? (parsed as Game).updated_at : undefined
+        writeEntryMigrated(userId, game.id, {
+          game,
+          changed: typeof stamped === 'number' ? stamped : Date.now(),
+          base: null,
+          sent: false,
+        })
+      }
+    }
+    const oldUnsent = localStorage.getItem(oldUnsentKey(username))
+    if (oldUnsent !== null) {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(oldUnsent)
+      } catch {
+        parsed = null
+      }
+      const waiting = Array.isArray(parsed) ? (parsed as FinishedGame[]) : []
+      // The waiting list under the new key, if there is one already, keeps its own games; the old
+      // ones join it, and none is held twice.
+      const now = loadUnsent(userId)
+      const joined = [...waiting.filter((g) => !now.some((n) => n.device_id === g.device_id)), ...now]
+      saveUnsent(userId, joined)
+    }
+    localStorage.removeItem(oldGameKey(username))
+    localStorage.removeItem(oldUnsentKey(username))
+    localStorage.setItem(movedKey(username), '1')
+  } catch {
+    // The move is not whole: nothing is marked moved, and it is tried again next time.
+  }
+}
+
+/** The move's write, which must throw to be caught by the move's own hand, not the tap's. */
+function writeEntryMigrated(userId: number, gameId: string, entry: StoredGame): void {
+  localStorage.setItem(gameKey(userId, gameId), JSON.stringify(entry))
 }
 
 /** One seat's place in a layout: its CSS grid area, and the rotation of its panel. 0 reads from
@@ -1384,7 +1541,6 @@ export interface GameDeck {
   deck_id: number
   name: string
   format: string | null
-  commander: string | null
   /** The commanders' names in board order; empty for none. */
   commanders: string[]
   art: string | null
@@ -1533,11 +1689,12 @@ export function useWaitingGames() {
   })
 }
 
-const unsentKey = (username: string) => `aethertap:unsent:${username}`
+const unsentKey = (userId: number) => `aethertap:unsent:${userId}`
+const oldUnsentKey = (username: string) => `aethertap:unsent:${username}`
 /** The finished games waiting to be sent, oldest first: nothing stored, or a value that does not
  * parse, is an empty list. */
-export function loadUnsent(username: string): FinishedGame[] {
-  const raw = localStorage.getItem(unsentKey(username))
+export function loadUnsent(userId: number): FinishedGame[] {
+  const raw = localStorage.getItem(unsentKey(userId))
   if (raw === null) return []
   let value: unknown
   try {
@@ -1548,14 +1705,15 @@ export function loadUnsent(username: string): FinishedGame[] {
   return Array.isArray(value) ? (value as FinishedGame[]) : []
 }
 /** Keeps the finished games waiting to be sent; an empty list clears the stored value. */
-export function saveUnsent(username: string, games: FinishedGame[]): void {
-  if (games.length === 0) localStorage.removeItem(unsentKey(username))
-  else localStorage.setItem(unsentKey(username), JSON.stringify(games))
+export function saveUnsent(userId: number, games: FinishedGame[]): void {
+  if (games.length === 0) localStorage.removeItem(unsentKey(userId))
+  else localStorage.setItem(unsentKey(userId), JSON.stringify(games))
 }
-/** Adds a finished game to the waiting list and answers the whole list. */
-export function pushUnsent(username: string, game: FinishedGame): FinishedGame[] {
-  const games = [...loadUnsent(username), game]
-  saveUnsent(username, games)
+/** Adds a finished game to the waiting list and answers the whole list. The same game is never
+ * held twice: a game ended again replaces what waits of it. */
+export function pushUnsent(userId: number, game: FinishedGame): FinishedGame[] {
+  const games = [...loadUnsent(userId).filter((g) => g.device_id !== game.device_id), game]
+  saveUnsent(userId, games)
   return games
 }
 
@@ -1580,23 +1738,23 @@ export function withoutGame(games: FinishedGame[], gone: FinishedGame): Finished
  * as it stands at that moment, so a game finished in another tab meanwhile is never lost; one the
  * server is not reached for (or holds the session for) stays and is tried again. */
 export async function sendWaiting(
-  username: string,
+  userId: number,
   send: (game: FinishedGame) => Promise<unknown>,
 ): Promise<{ sent: number; refused: number; message: string | null; waiting: number }> {
   let sent = 0
   let refused = 0
   let message: string | null = null
-  for (const game of loadUnsent(username)) {
+  for (const game of loadUnsent(userId)) {
     try {
       await send(game)
       sent++
-      saveUnsent(username, withoutGame(loadUnsent(username), game))
+      saveUnsent(userId, withoutGame(loadUnsent(userId), game))
     } catch (error) {
       if (waitsForRetry(error)) continue
       refused++
       message ??= errorText(error)
-      saveUnsent(username, withoutGame(loadUnsent(username), game))
+      saveUnsent(userId, withoutGame(loadUnsent(userId), game))
     }
   }
-  return { sent, refused, message, waiting: loadUnsent(username).length }
+  return { sent, refused, message, waiting: loadUnsent(userId).length }
 }

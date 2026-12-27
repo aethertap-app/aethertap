@@ -58,7 +58,6 @@ use axum::Json;
 use axum::extract::{Path, State};
 use base64::Engine;
 use serde::Deserialize;
-use serde_json::Value;
 
 use crate::AppState;
 use crate::auth::Session;
@@ -66,8 +65,6 @@ use crate::decklist::{Board, Line};
 use crate::decks;
 use crate::error::{AppError, AppResult};
 use crate::scryfall;
-use crate::settings::{self, Setting};
-use crate::time::now;
 
 /// The prefix every share code carries; it alone says what a code is and which version it is.
 pub const PREFIX: &str = "AETH1:";
@@ -481,36 +478,20 @@ pub fn build(deck: &decks::Deck, author: &str) -> AppResult<SharedDeck> {
     })
 }
 
-/// The deflated payload: the packed bytes, deflated once. The text code is base64url of these
-/// very bytes. Packed bytes are NOT this; the type keeps the two apart.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Deflated(Vec<u8>);
-
-impl Deflated {
-    /// The text code: the prefix, then base64url of these bytes.
-    pub fn text_code(&self) -> String {
-        format!(
-            "{PREFIX}{}",
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&self.0)
-        )
-    }
-    /// The deflated bytes themselves, without the prefix.
-    pub fn bytes(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-/// Deflates the packed bytes once; the text code is made from the result.
-pub fn deflate(payload: &[u8]) -> AppResult<Deflated> {
+/// Deflates the packed bytes once and answers the text code: the prefix, then base64url of the
+/// deflated bytes.
+pub fn deflate(payload: &[u8]) -> AppResult<String> {
     let mut encoder =
         flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
     encoder
         .write_all(payload)
         .map_err(|e| AppError::Internal(e.to_string()))?;
-    Ok(Deflated(
-        encoder
-            .finish()
-            .map_err(|e| AppError::Internal(e.to_string()))?,
+    let deflated = encoder
+        .finish()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    Ok(format!(
+        "{PREFIX}{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&deflated)
     ))
 }
 
@@ -557,9 +538,8 @@ pub struct Share {
 /// Builds what the share answers: pack the deck, deflate it once, and make the code from those
 /// deflated bytes.
 pub fn build_share(deck: &SharedDeck) -> AppResult<Share> {
-    let deflated = deflate(&pack(deck)?)?;
     Ok(Share {
-        code: deflated.text_code(),
+        code: deflate(&pack(deck)?)?,
     })
 }
 
@@ -635,24 +615,17 @@ pub async fn import(
 ) -> AppResult<Json<decks::Deck>> {
     let shared = decode(&body.code)?;
     let lines = shared.lines();
-    // Resolved before any write, so when Scryfall cannot be reached no deck is made.
-    let resolved = scryfall::resolve(&state.outside, &lines).await?;
-    let auto_tokens = settings::load(&state.db)
-        .await?
-        .get(Setting::AutoTokens.key())
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let mut makers = Vec::new();
-    let mut matched = Vec::new();
+    // Resolved before any write, so when Scryfall cannot be reached no deck is made. A code
+    // carries no names, only the set and the number, so it goes by them.
+    let resolved = scryfall::resolve(&state.outside, &lines, scryfall::By::Printing).await?;
+    let mut cards = Vec::new();
     let mut misses: Vec<(String, String)> = Vec::new();
-    for (line, outcome) in lines.iter().zip(resolved) {
+    for (line, outcome) in lines.into_iter().zip(resolved) {
         match outcome {
             // A code carries the commander and main boards only, so every card can make a token.
             Ok(card) => {
-                matched.push((line, line.board, scryfall::keep(&state.db, &card).await?));
-                if auto_tokens {
-                    makers.push(card);
-                }
+                let board = line.board;
+                cards.push((line, board, card));
             }
             Err(reason) => misses.push((line.text.clone(), reason)),
         }
@@ -661,33 +634,24 @@ pub async fn import(
         .fetch_optional(&state.db)
         .await?
         .ok_or(AppError::Unauthorized)?;
-    let mut tx = crate::db::begin(&state.db).await?;
-    let at = now();
-    let id = sqlx::query_scalar!(
-        r#"INSERT INTO decks (name, format, user_id, author, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id AS "id!""#,
-        shared.name,
-        import_format(&shared),
+    // The code's author, kept unless it is the importer's own name: two names differing only
+    // in case are one name, and the owner's own author is stored as nothing.
+    let author = if shared.author.eq_ignore_ascii_case(&username) {
+        None
+    } else {
+        Some(shared.author.clone())
+    };
+    let deck = decks::make_deck(
+        &state,
         session.user_id,
-        // The code's author, kept unless it is the importer's own name: two names differing only
-        // in case are one name, and the owner's own author is stored as nothing.
-        if shared.author.eq_ignore_ascii_case(&username) {
-            None
-        } else {
-            Some(shared.author.as_str())
-        },
-        at,
-        at
+        shared.name.clone(),
+        import_format(&shared).map(str::to_owned),
+        author,
+        cards,
+        misses,
     )
-    .fetch_one(&mut *tx)
     .await?;
-    decks::add_lines(&mut tx, id, matched, misses).await?;
-    tx.commit().await?;
-    // The cards are saved; failing to add tokens now must not fail the request, a retry would
-    // double their quantities. The deck's Tokens button is the way to fetch them again.
-    if let Err(e) = decks::add_tokens(&state, id, &makers).await {
-        tracing::warn!("deck {id}: tokens after share import: {e}");
-    }
-    Ok(Json(decks::load(&state, session.user_id, id).await?))
+    Ok(Json(deck))
 }
 
 #[cfg(test)]
@@ -749,17 +713,17 @@ mod tests {
 
     /// pack, deflate once, the text code, then back: the round trip every test leans on.
     fn roundtrip(d: &SharedDeck) -> AppResult<SharedDeck> {
-        decode(&deflate(&pack(d)?)?.text_code())
+        decode(&deflate(&pack(d)?)?)
     }
     /// The text code of arbitrary raw bytes, deflated the way every code is.
     fn code_of(raw: &[u8]) -> AppResult<String> {
-        deflate(raw).map(|d| d.text_code())
+        deflate(raw)
     }
 
     #[test]
     fn codes_start_aeth1_and_another_prefix_is_refused() {
         let original = deck(vec![card(Board::Main, 4, "sta", "13")]);
-        let code = deflate(&pack(&original).unwrap()).unwrap().text_code();
+        let code = deflate(&pack(&original).unwrap()).unwrap();
         assert!(code.starts_with("AETH1:"));
         assert!(decode(&code).is_ok());
         assert!(decode(&code.replacen(PREFIX, "AETH2:", 1)).is_err());
@@ -1012,23 +976,6 @@ mod tests {
     }
 
     #[test]
-    fn the_share_builds_the_code_from_the_deflated_bytes() {
-        // Through the function the route itself calls: the code round trips, and it is made from
-        // the deflated bytes.
-        let original = deck(vec![
-            card(Board::Commander, 1, "c19", "221"),
-            card(Board::Main, 4, "sta", "13"),
-        ]);
-        let share = build_share(&original).unwrap();
-        assert_eq!(decode(&share.code).unwrap(), original);
-        let deflated = deflate(&pack(&original).unwrap()).unwrap();
-        let from_text = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(share.code.strip_prefix(PREFIX).unwrap())
-            .unwrap();
-        assert_eq!(deflated.bytes(), from_text);
-    }
-
-    #[test]
     fn a_hundred_cards_fit_one_code() {
         // A realistic deck, worked out without randomness: many set codes, unrelated collector
         // numbers, quantities of 4 every fifth card, a few on the commander board.
@@ -1055,8 +1002,7 @@ mod tests {
             })
             .collect();
         let original = deck(cards);
-        let deflated = deflate(&pack(&original).unwrap()).unwrap();
-        let code = deflated.text_code();
+        let code = deflate(&pack(&original).unwrap()).unwrap();
         println!("100 card deck: text code is {} characters", code.len());
         let read = decode(&code).unwrap();
         assert_eq!(read.cards.len(), 100);

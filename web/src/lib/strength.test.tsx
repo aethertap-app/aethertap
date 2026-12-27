@@ -2,10 +2,11 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { StrengthBar } from '@/components/password-strength'
-import { checkPasswordStrength, verdictFor } from '@/lib/strength'
+import { checkPasswordStrength, probe, verdictFor, type Strength } from '@/lib/strength'
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 
 describe('the strength probe', () => {
@@ -35,6 +36,72 @@ describe('the strength probe', () => {
     expect(verdictFor({ text: 'typed', strength: weak }, 'typed now')).toEqual({ strength: null, ok: false })
     expect(verdictFor({ text: 'typed', strength: weak }, 'typed')).toEqual({ strength: weak, ok: false })
     expect(verdictFor({ text: 'typed', strength: strong }, 'typed')).toEqual({ strength: strong, ok: true })
+  })
+
+  it('asks about the text after the pause and sets its answer', async () => {
+    vi.useFakeTimers()
+    const asked: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_path: unknown, init?: { body?: unknown }) => {
+        asked.push((JSON.parse(String(init?.body)) as { candidate: string }).candidate)
+        return { ok: true, status: 200, json: async () => ({ score: 4, problems: [] }) }
+      }),
+    )
+    const set = vi.fn()
+    const stop = probe('typed', undefined, set)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(asked).toEqual(['typed'])
+    expect(set).toHaveBeenCalledTimes(1)
+    expect(set).toHaveBeenCalledWith({ text: 'typed', strength: { score: 4, problems: [] } })
+    stop()
+  })
+
+  it('drops an answer that arrives after the text changed', async () => {
+    vi.useFakeTimers()
+    // The first ask stays open until this test answers it.
+    let answerOld!: (strength: Strength) => void
+    const oldAnswer = new Promise<Strength>((resolve) => {
+      answerOld = resolve
+    })
+    const asked: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_path: unknown, init?: { body?: unknown }) => {
+        const { candidate } = JSON.parse(String(init?.body)) as { candidate: string }
+        asked.push(candidate)
+        const answer: Promise<Strength> = candidate === 'abc' ? oldAnswer : Promise.resolve({ score: 4, problems: [] })
+        return answer.then((strength) => ({ ok: true, status: 200, json: async () => strength }))
+      }),
+    )
+    const set = vi.fn()
+    // The first probe, then the text changes before its answer arrives.
+    const stopOld = probe('abc', undefined, set)
+    await vi.advanceTimersByTimeAsync(1000)
+    stopOld()
+    const stopNew = probe('abcd', undefined, set)
+    await vi.advanceTimersByTimeAsync(1000)
+    // The newer answer is the one kept.
+    expect(asked).toEqual(['abc', 'abcd'])
+    expect(set).toHaveBeenCalledTimes(1)
+    expect(set).toHaveBeenCalledWith({ text: 'abcd', strength: { score: 4, problems: [] } })
+    // The older answer arrives late: it must not replace the newer one.
+    answerOld({ score: 1, problems: ['Too easy to guess.'] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(set).toHaveBeenCalledTimes(1)
+    stopNew()
+  })
+
+  it('asks nothing when the text changes before the pause', async () => {
+    vi.useFakeTimers()
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const set = vi.fn()
+    const stop = probe('abc', undefined, set)
+    stop()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(set).not.toHaveBeenCalled()
   })
 })
 

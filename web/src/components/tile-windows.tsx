@@ -13,7 +13,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react'
-import { useState, type ReactNode, type Ref } from 'react'
+import { useState, type ReactNode } from 'react'
 
 import { Check } from '@/components/layout'
 import { ManaGlyph } from '@/components/mana-glyph'
@@ -74,8 +74,6 @@ export interface TileWindowProps {
   hole: Hole
   onClose: () => void
   onCounter: (change: (game: Game) => Game) => void
-  /** The window's outermost element, so a tap outside it can close it. */
-  panelRef?: Ref<HTMLDivElement>
   /** The fade while it shows and as it leaves. */
   animClass?: string
 }
@@ -91,10 +89,9 @@ function TileWindow({
   closeLabel,
   onBack,
   onClose,
-  panelRef,
   animClass,
   children,
-}: Pick<TileWindowProps, 'rotate' | 'hole' | 'onClose' | 'panelRef' | 'animClass'> & {
+}: Pick<TileWindowProps, 'rotate' | 'hole' | 'onClose' | 'animClass'> & {
   icon: LucideIcon
   title: string
   closeLabel: string
@@ -111,7 +108,6 @@ function TileWindow({
   const below = hole.y > hole.h / 2 ? Math.max(0, hole.h - hole.y + hole.r) : 0
   return (
     <div
-      ref={panelRef}
       className="pointer-events-none absolute top-1/2 left-1/2 z-20"
       style={{
         width: swap ? '100cqh' : '100cqw',
@@ -329,7 +325,7 @@ export function PlayerWindow({
           onPick={(d) => {
             if (seat.who === null) return
             claim(seat.who, seat.name, {
-              deck: d ? { id: d.deck_id, name: d.name, commander: d.commander } : null,
+              deck: d ? { id: d.deck_id, name: d.name } : null,
               commanders: d?.commanders ?? [],
               art: d?.art ?? null,
             })
@@ -509,13 +505,16 @@ export function CounterWindow({
           const value = selValue(seat, sel)
           const label = nameOf(sel)
           const stays = sel.kind === 'damage' && commander
+          // A tax row at 0 offers its X only when every tax of the seat is 0: taking one row off
+          // never changes the other's number. Otherwise a disabled minus stands there.
+          const taxFree = sel.kind !== 'counter' || sel.counter !== 'tax' || seat.tax.every((t) => t === 0)
           return (
             <div key={selKey(sel)} className="flex h-11 items-center gap-2">
               <span className="grid w-6 shrink-0 place-items-center">
                 <SelGlyph seats={seats} sel={sel} palette={palette} size="1.125rem" />
               </span>
               <span className="min-w-0 flex-1 truncate text-sm">{label}</span>
-              {value === 0 && !stays ? (
+              {value === 0 && !stays && taxFree ? (
                 <button
                   type="button"
                   aria-label={`Take ${label} off the tile of ${seat.name}`}

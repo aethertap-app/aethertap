@@ -187,9 +187,11 @@ export function SeatTile({
     if (!isOpen) return
     const onDown = (e: PointerEvent) => {
       if (!(e.target instanceof Element) || openRef.current?.contains(e.target)) return
+      // Taps outside this tile are ignored: the counter closes by itself, not by another's tap.
+      if (!tileRef.current?.contains(e.target)) return
       setOpened(null)
-      // On this tile's own halves the tap only closes it. Another player's tap still does its work.
-      if (e.target.closest('[data-life]') && tileRef.current?.contains(e.target)) e.stopPropagation()
+      // On this tile's own halves the tap only closes it.
+      if (e.target.closest('[data-life]')) e.stopPropagation()
     }
     window.addEventListener('pointerdown', onDown, true)
     return () => window.removeEventListener('pointerdown', onDown, true)
@@ -200,25 +202,12 @@ export function SeatTile({
     setOpened({ key: selKey(sel), taps: (opened?.taps ?? 0) + 1 })
   }
 
-  // ---- the tile's window: what it last was stays while it fades, and a tap beside it closes it
+  // ---- the tile's window: what it last was stays while it fades; only its X and Escape close it
   const close = useCallback(() => onOpenPanel(index, null), [onOpenPanel, index])
   const panelPhase = useExitPhase(openPanel !== null, PANEL_EXIT_MS)
   const [panelTrail, setPanelTrail] = useState(openPanel)
   if (openPanel !== null && panelTrail !== openPanel) setPanelTrail(openPanel)
   const shownPanel = openPanel ?? (panelPhase === 'closed' ? null : panelTrail)
-  const panelRef = useRef<HTMLDivElement | null>(null)
-  useEffect(() => {
-    if (openPanel === null) return
-    const onPointer = (e: PointerEvent) => {
-      const t = e.target
-      if (t instanceof Node && panelRef.current?.contains(t)) return
-      // Another tile's window button: each player keeps their own window open.
-      if (t instanceof Element && t.closest('[data-panel-keep]') !== null) return
-      close()
-    }
-    window.addEventListener('pointerdown', onPointer)
-    return () => window.removeEventListener('pointerdown', onPointer)
-  }, [openPanel, close])
   // The tenth poison counted in the counters' window ends the seat: its tile says so at once.
   useEffect(() => {
     if (seat.out && openPanel === 'counters') close()
@@ -274,7 +263,6 @@ export function SeatTile({
     hole,
     onClose: close,
     onCounter,
-    panelRef,
     animClass: panelPhase === 'closing' ? 'panel-out' : 'panel-in',
   }
   // The tile of someone watching is out of reach as a whole, so its words are said beside it.
@@ -474,7 +462,6 @@ export function SeatTile({
         >
           <button
             type="button"
-            data-panel-keep
             aria-label={`Player settings for ${seat.name}`}
             aria-expanded={openPanel === 'profile'}
             onClick={() => onOpenPanel(index, 'profile')}
@@ -620,7 +607,6 @@ export function SeatTile({
                     {plan.hidden > 0 ? (
                       <button
                         type="button"
-                        data-panel-keep
                         aria-label={`Show the other ${plan.hidden} counters for ${seat.name}`}
                         onClick={() => onOpenPanel(index, 'counters')}
                         className={cn(
@@ -637,7 +623,6 @@ export function SeatTile({
                     {watching ? null : (
                       <button
                         type="button"
-                        data-panel-keep
                         aria-label={`Counters for ${seat.name}`}
                         aria-expanded={openPanel === 'counters'}
                         onClick={() => onOpenPanel(index, 'counters')}

@@ -30,7 +30,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -103,10 +102,6 @@ class Bridge(activity: Activity) : Plugin(activity) {
     keeper.onForeground(false)
   }
 
-  override fun onDestroy(activity: AppCompatActivity) {
-    scope.cancel()
-  }
-
   /** Collects the keeper's state and sends every change, at most ten times a second, always the
    * last one. */
   private fun offerState(state: JSONObject) {
@@ -130,15 +125,18 @@ class Bridge(activity: Activity) : Plugin(activity) {
     trigger("state", delivery(state))
   }
 
-  /** A state as it goes to the page: the screen's edges, the app's version, the refusal said once,
-   * and the opening, once the page has reached the app. */
+  /** A state as it goes to the page: the screen's edges, the app's version, and the refusal and
+   * the opening, each once the page has reached the app; before that they wait in the keeper, so
+   * neither is lost between the queue and the page. */
   private fun delivery(state: JSONObject): JSObject {
     val json = JSObject(state.toString())
     (act as? MainActivity)?.edges?.let { json.put("edges", it.asJs()) }
     // The installed package's versionName: the page tells an older app from this one by it.
     json.put("version", BuildConfig.VERSION_NAME)
-    keeper.takeRefused()
-    if (pageSeen) keeper.takeOpen()
+    if (pageSeen) {
+      keeper.takeRefused()
+      keeper.takeOpen()
+    }
     return json
   }
 
@@ -196,8 +194,6 @@ class Bridge(activity: Activity) : Plugin(activity) {
             put("type", read.type)
             put("file", read.file)
             put("csp", read.csp)
-            // The file lies in the cache folder's read, so Rust deletes it after answering.
-            put("once", true)
           },
         )
       } catch (cancelled: CancellationException) {
@@ -274,11 +270,6 @@ class Bridge(activity: Activity) : Plugin(activity) {
         ),
       )
     }
-  }
-
-  @Command
-  fun send(invoke: Invoke) {
-    work(invoke) { delivery(keeper.send()) }
   }
 
   /** Asks for the notification permission first on Android 13 and up, and goes on whatever the

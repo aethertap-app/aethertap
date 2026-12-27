@@ -65,6 +65,17 @@ describe('splitCardText', () => {
     ])
     expect(splitCardText('Fire // Ice', cards)).toEqual([{ kind: 'card', text: 'Fire // Ice', card: fireIce }])
   })
+
+  it('builds the names once per set of cards and keeps the sets apart', () => {
+    const onlySol = byName([solRing])
+    const onlyMox = byName([moxJet])
+    // The same set of cards answers the same way twice over, from the list it built once.
+    const once = [{ kind: 'card', text: 'Sol Ring', card: solRing }]
+    expect(splitCardText('Sol Ring', onlySol)).toEqual(once)
+    expect(splitCardText('Sol Ring', onlySol)).toEqual(once)
+    // Another set keeps its own names.
+    expect(splitCardText('Sol Ring', onlyMox)).toEqual([{ kind: 'text', text: 'Sol Ring' }])
+  })
 })
 
 describe('findCard', () => {

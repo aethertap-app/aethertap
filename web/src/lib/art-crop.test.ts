@@ -70,5 +70,7 @@ it('a window looks above the frame only once it is moved there', () => {
 
 it('a scan is cut to its art, art alone is left as it is', () => {
   expect(placed('/img/mpc/abc?w=600')?.w).toBeLessThan(0.8)
+  // The picture's ending may be on the address or off; both are a scan.
+  expect(placed('/img/mpc/abc.jpg?w=600')?.w).toBeLessThan(0.8)
   expect(placed('/img/scryfall/art_crop/a.jpg')).toBeNull()
 })

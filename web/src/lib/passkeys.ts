@@ -19,6 +19,24 @@ export function passkeyCancelled(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'NotAllowedError'
 }
 
+/** The browser's refusal of a ceremony, in words: a key the device already holds is said as such,
+ * so it is not mistaken for the server being out of reach. Anything else is left as the browser
+ * threw it, and the prompt the user closed stays one the screens show nothing for. */
+function browserRefusal(error: unknown): unknown {
+  if (error instanceof DOMException && error.name === 'InvalidStateError')
+    return new Error('This device already has a passkey here')
+  return error
+}
+
+/** Runs one step of the browser's ceremony, so its refusal arrives in words of its own. */
+async function browserStep<T>(step: () => Promise<T>): Promise<T> {
+  try {
+    return await step()
+  } catch (error) {
+    throw browserRefusal(error)
+  }
+}
+
 /** The browser's credential in the JSON the server stores, from its own `toJSON()`. */
 function credentialJson(credential: Credential | null): unknown {
   if (!(credential instanceof PublicKeyCredential)) throw new Error('The browser gave no passkey')
@@ -32,9 +50,11 @@ export async function addPasskey(name: string, password: string): Promise<void> 
     method: 'POST',
     body: { name, password },
   })
-  const created = await navigator.credentials.create({
-    publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options),
-  })
+  const created = await browserStep(() =>
+    navigator.credentials.create({
+      publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options),
+    }),
+  )
   await api<void>('/api/auth/passkeys/finish', {
     method: 'POST',
     body: { ceremony, credential: credentialJson(created) },
@@ -47,9 +67,11 @@ export async function signInWithPasskey(): Promise<Me> {
   const { ceremony, options } = await api<PasskeySignInChallenge>('/api/auth/passkey/sign-in/start', {
     method: 'POST',
   })
-  const asserted = await navigator.credentials.get({
-    publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
-  })
+  const asserted = await browserStep(() =>
+    navigator.credentials.get({
+      publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
+    }),
+  )
   return api<Me>('/api/auth/passkey/sign-in/finish', {
     method: 'POST',
     body: { ceremony, credential: credentialJson(asserted) },

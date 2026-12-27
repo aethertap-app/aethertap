@@ -15,8 +15,14 @@ function isWordChar(ch: string | undefined): boolean {
   return ch !== undefined && /\w/.test(ch)
 }
 
-/** Every name a card answers to, full name and each face, lowercased. */
+/** The sorted list of every name a set of cards answers to, built once per set of cards: the Combos
+ * window splits thousands of pieces of text against the same names. */
+const namesOf = new WeakMap<Record<string, CardView>, { name: string; lower: string; card: CardView }[]>()
+
+/** Every name a card answers to, full name and each face, lowercased, longest first. */
 function candidateNames(cards: Record<string, CardView>): { name: string; lower: string; card: CardView }[] {
+  const built = namesOf.get(cards)
+  if (built) return built
   const seen = new Set<string>()
   const out: { name: string; lower: string; card: CardView }[] = []
   const add = (name: string, card: CardView) => {
@@ -31,6 +37,7 @@ function candidateNames(cards: Record<string, CardView>): { name: string; lower:
   }
   // Longest first, so a name inside a longer name never shadows it.
   out.sort((a, b) => b.name.length - a.name.length)
+  namesOf.set(cards, out)
   return out
 }
 
@@ -42,15 +49,14 @@ function candidateNames(cards: Record<string, CardView>): { name: string; lower:
 export function splitCardText(text: string, cards: Record<string, CardView>): CardTextPiece[] {
   const candidates = candidateNames(cards)
   const pieces: CardTextPiece[] = []
+  // The text lowercased once: every name compares with startsWith instead of a new slice each.
+  const lower = text.toLowerCase()
   let plain = ''
   let i = 0
   while (i < text.length) {
     const match =
       !isWordChar(text[i - 1]) &&
-      candidates.find((c) => {
-        const nameLength = c.name.length
-        return text.slice(i, i + nameLength).toLowerCase() === c.lower && !isWordChar(text[i + nameLength])
-      })
+      candidates.find((c) => lower.startsWith(c.lower, i) && !isWordChar(text[i + c.name.length]))
     if (match) {
       if (plain) {
         pieces.push({ kind: 'text', text: plain })

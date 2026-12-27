@@ -1,5 +1,6 @@
 import { typeOf, TYPES, type CardType } from '@/lib/deck-stats'
 import { type Board, type CardView, type DeckCard } from '@/lib/decks'
+import { isToken } from '@/lib/prints'
 
 /** One card of a pasted list, as the server resolved it. */
 export interface CompareCard {
@@ -28,12 +29,7 @@ export const frontKey = (name: string) => {
 
 /** A card counts in a compare: on the commander or main board, and not a token. */
 export function counted(c: { board: Board; card: CardView }): boolean {
-  return (
-    (c.board === 'commander' || c.board === 'main') &&
-    c.card.layout !== 'token' &&
-    c.card.layout !== 'double_faced_token' &&
-    !c.card.type_line.startsWith('Token')
-  )
+  return (c.board === 'commander' || c.board === 'main') && !isToken(c.card)
 }
 
 /** The pasted cards as deck cards, so deckStats reads them the way it reads a deck. The id is a

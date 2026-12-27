@@ -1,5 +1,7 @@
 //! Sealed backups and their restore, proven against the real router and the real files.
 
+mod common;
+
 use std::net::SocketAddr;
 use std::str::FromStr;
 
@@ -20,29 +22,31 @@ use http_body_util::BodyExt;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-const PASSWORD: &str = "correct horse battery";
-const PASSPHRASE: &str = "vaulted slate backups 42";
-const MEMBER_PASSWORD: &str = "a fine password! 42";
-
 struct Instance {
     dir: TempDir,
     state: AppState,
+    password: String,
 }
 
 impl Instance {
-    /// A fresh install whose admin account has `PASSWORD`.
+    /// A fresh install whose admin account has a random password.
     async fn new() -> Self {
         let dir = TempDir::new().unwrap();
         let state = aethertap::start(dir.path()).await.unwrap();
+        let password = common::password();
         let hash: PasswordHash = Argon2::default()
-            .hash_password(PASSWORD.as_bytes())
+            .hash_password(password.as_bytes())
             .unwrap();
         sqlx::query("UPDATE users SET password_hash = ?, must_change = 0 WHERE id = 1")
             .bind(hash.to_string())
             .execute(&state.db)
             .await
             .unwrap();
-        Self { dir, state }
+        Self {
+            dir,
+            state,
+            password,
+        }
     }
 
     fn router(&self) -> Router {
@@ -56,7 +60,7 @@ impl Instance {
 
     /// Signs in the admin and returns the session cookie.
     async fn sign_in(&self) -> String {
-        self.sign_in_as("admin", PASSWORD).await
+        self.sign_in_as("admin", &self.password).await
     }
 
     async fn sign_in_as(&self, username: &str, password: &str) -> String {
@@ -116,7 +120,10 @@ impl Instance {
 
     /// Sets the backup passphrase, asking the account password.
     async fn set_passphrase(&self, admin: &str, passphrase: &str) -> serde_json::Value {
-        let body = format!(r#"{{"password":"{PASSWORD}","passphrase":"{passphrase}"}}"#);
+        let body = format!(
+            r#"{{"password":"{}","passphrase":"{}"}}"#,
+            self.password, passphrase
+        );
         let res = self
             .send(with_cookie(
                 write(Method::PUT, "/api/backups", &body),
@@ -309,10 +316,12 @@ async fn seed(instance: &Instance) {
 async fn a_backup_carries_the_instance_and_restores_it() {
     let source = Instance::new().await;
     let admin = source.sign_in().await;
-    let gus = source.member(&admin, "zephyrglide", MEMBER_PASSWORD).await;
+    let member_password = common::password();
+    let gus = source.member(&admin, "zephyrglide", &member_password).await;
     seed(&source).await;
 
-    let view = source.set_passphrase(&admin, PASSPHRASE).await;
+    let passphrase = common::password();
+    let view = source.set_passphrase(&admin, &passphrase).await;
     assert_eq!(view["on"], true);
     assert_eq!(view["keep"], 7);
     assert_eq!(view["backups"].as_array().unwrap().len(), 0);
@@ -371,15 +380,15 @@ async fn a_backup_carries_the_instance_and_restores_it() {
     );
     assert!(
         !file
-            .windows(PASSPHRASE.len())
-            .any(|w| w == PASSPHRASE.as_bytes()),
+            .windows(passphrase.len())
+            .any(|w| w == passphrase.as_bytes()),
         "the passphrase travels in clear"
     );
     let plain = aethertap::backups::open_sealed(&key.try_into().unwrap(), &file).unwrap();
     assert!(
         !plain
-            .windows(PASSPHRASE.len())
-            .any(|w| w == PASSPHRASE.as_bytes()),
+            .windows(passphrase.len())
+            .any(|w| w == passphrase.as_bytes()),
         "the passphrase is kept"
     );
     // What must not travel is not in the copy either.
@@ -389,7 +398,7 @@ async fn a_backup_carries_the_instance_and_restores_it() {
     let fresh = Instance::new().await;
     let fresh_admin = fresh.sign_in().await;
     let res = fresh
-        .send(restore_request(&fresh_admin, PASSPHRASE, &file))
+        .send(restore_request(&fresh_admin, &passphrase, &file))
         .await;
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
     let cookies: Vec<String> = res
@@ -404,7 +413,7 @@ async fn a_backup_carries_the_instance_and_restores_it() {
     );
 
     // All of it is there, and nothing that must not travel is.
-    let new_admin = assert_carried(&fresh, &gus).await;
+    let new_admin = assert_carried(&fresh, &gus, &source.password, &member_password).await;
 
     // A new backup can be made there without setting the passphrase again.
     let view = fresh.make_now(&new_admin).await;
@@ -414,8 +423,14 @@ async fn a_backup_carries_the_instance_and_restores_it() {
     assert!(view["failed"].is_null());
 }
 
-/// Everything a backup carries is there after the restore, and nothing that must not is.
-async fn assert_carried(fresh: &Instance, gus: &str) -> String {
+/// Everything a backup carries is there after the restore, and nothing that must not is. The two
+/// passwords are the ones the backup was made with, which the restore brought along.
+async fn assert_carried(
+    fresh: &Instance,
+    gus: &str,
+    admin_password: &str,
+    member_password: &str,
+) -> String {
     assert_eq!(count(fresh, "SELECT COUNT(*) FROM users").await, 2);
     assert_eq!(count(fresh, "SELECT COUNT(*) FROM decks").await, 1);
     assert_eq!(count(fresh, "SELECT COUNT(*) FROM deck_cards").await, 1);
@@ -440,8 +455,8 @@ async fn assert_carried(fresh: &Instance, gus: &str) -> String {
         StatusCode::UNAUTHORIZED
     );
     // Signing in with the old passwords works.
-    let new_admin = fresh.sign_in_as("admin", PASSWORD).await;
-    let _new_gus = fresh.sign_in_as("zephyrglide", MEMBER_PASSWORD).await;
+    let new_admin = fresh.sign_in_as("admin", admin_password).await;
+    let _new_gus = fresh.sign_in_as("zephyrglide", member_password).await;
     // setup_done is true afterwards.
     let body = text(fresh.send(get("/api/settings", Some(&new_admin))).await).await;
     let settings: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -453,7 +468,8 @@ async fn assert_carried(fresh: &Instance, gus: &str) -> String {
 async fn a_wrong_passphrase_a_flipped_byte_a_cut_file_and_a_stranger_all_say_their_piece() {
     let source = Instance::new().await;
     let admin = source.sign_in().await;
-    source.set_passphrase(&admin, PASSPHRASE).await;
+    let passphrase = common::password();
+    source.set_passphrase(&admin, &passphrase).await;
     let view = source.make_now(&admin).await;
     let name = view["backups"][0]["name"].as_str().unwrap().to_owned();
     let file = source.backup_file(&name);
@@ -467,16 +483,12 @@ async fn a_wrong_passphrase_a_flipped_byte_a_cut_file_and_a_stranger_all_say_the
     // A cut file: the head is whole, the tail is gone.
     let cut = file[..file.len() / 2].to_vec();
     let cases = [
-        (
-            "wrong passphrase",
-            "wrong passphrase 42!".to_owned(),
-            file.clone(),
-        ),
-        ("flipped byte", PASSPHRASE.to_owned(), flipped),
-        ("cut file", PASSPHRASE.to_owned(), cut),
+        ("wrong passphrase", common::password(), file.clone()),
+        ("flipped byte", passphrase.clone(), flipped),
+        ("cut file", passphrase.clone(), cut),
         (
             "not a backup",
-            PASSPHRASE.to_owned(),
+            passphrase.clone(),
             b"just some bytes, not a backup at all".to_vec(),
         ),
     ];
@@ -532,7 +544,8 @@ async fn a_wrong_passphrase_a_flipped_byte_a_cut_file_and_a_stranger_all_say_the
 async fn a_file_from_a_newer_aethertap_says_so() {
     let source = Instance::new().await;
     let admin = source.sign_in().await;
-    source.set_passphrase(&admin, PASSPHRASE).await;
+    let passphrase = common::password();
+    source.set_passphrase(&admin, &passphrase).await;
     let view = source.make_now(&admin).await;
     let name = view["backups"][0]["name"].as_str().unwrap().to_owned();
     let file = source.backup_file(&name);
@@ -583,7 +596,7 @@ async fn a_file_from_a_newer_aethertap_says_so() {
     let fresh = Instance::new().await;
     let cookie = fresh.sign_in().await;
     let res = fresh
-        .send(restore_request(&cookie, PASSPHRASE, &forged))
+        .send(restore_request(&cookie, &passphrase, &forged))
         .await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
@@ -613,7 +626,8 @@ async fn a_file_from_a_newer_aethertap_says_so() {
 async fn a_restore_is_refused_once_setup_is_done_or_the_install_grew() {
     let source = Instance::new().await;
     let admin = source.sign_in().await;
-    source.set_passphrase(&admin, PASSPHRASE).await;
+    let passphrase = common::password();
+    source.set_passphrase(&admin, &passphrase).await;
     let view = source.make_now(&admin).await;
     let name = view["backups"][0]["name"].as_str().unwrap().to_owned();
     let file = source.backup_file(&name);
@@ -629,7 +643,7 @@ async fn a_restore_is_refused_once_setup_is_done_or_the_install_grew() {
         .await;
     assert_eq!(res.status(), StatusCode::OK);
     let res = fresh
-        .send(restore_request(&cookie, PASSPHRASE, &file))
+        .send(restore_request(&cookie, &passphrase, &file))
         .await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
     assert!(text(res).await.contains("fresh install"));
@@ -637,9 +651,11 @@ async fn a_restore_is_refused_once_setup_is_done_or_the_install_grew() {
     // A second user.
     let fresh = Instance::new().await;
     let cookie = fresh.sign_in().await;
-    fresh.member(&cookie, "zephyrglide", MEMBER_PASSWORD).await;
+    fresh
+        .member(&cookie, "zephyrglide", &common::password())
+        .await;
     let res = fresh
-        .send(restore_request(&cookie, PASSPHRASE, &file))
+        .send(restore_request(&cookie, &passphrase, &file))
         .await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
     assert!(text(res).await.contains("fresh install"));
@@ -649,7 +665,7 @@ async fn a_restore_is_refused_once_setup_is_done_or_the_install_grew() {
     let cookie = fresh.sign_in().await;
     fresh.new_deck(&cookie, "Storm").await;
     let res = fresh
-        .send(restore_request(&cookie, PASSPHRASE, &file))
+        .send(restore_request(&cookie, &passphrase, &file))
         .await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
     assert!(text(res).await.contains("fresh install"));
@@ -659,7 +675,8 @@ async fn a_restore_is_refused_once_setup_is_done_or_the_install_grew() {
 async fn the_oldest_goes_past_the_count_and_a_failure_deletes_nothing() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    instance.set_passphrase(&admin, PASSPHRASE).await;
+    let passphrase = common::password();
+    instance.set_passphrase(&admin, &passphrase).await;
     instance.make_now(&admin).await;
     // Age the file: a valid name from years ago, the same bytes.
     let dir = instance.dir.path().join("backups");
@@ -736,7 +753,8 @@ async fn names_that_walk_nowhere_are_not_found() {
         );
     }
     // A kept file goes when asked, and only it.
-    instance.set_passphrase(&admin, PASSPHRASE).await;
+    let passphrase = common::password();
+    instance.set_passphrase(&admin, &passphrase).await;
     instance.make_now(&admin).await;
     let name = instance.backup_names().remove(0);
     let req = with_cookie(
@@ -751,13 +769,18 @@ async fn names_that_walk_nowhere_are_not_found() {
 async fn the_passphrase_asks_for_the_password_and_older_files_keep_their_own() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
+    let passphrase = common::password();
     // A wrong password refuses, and the session stays.
     let res = instance
         .send(with_cookie(
             write(
                 Method::PUT,
                 "/api/backups",
-                r#"{"password":"wrong one!","passphrase":"long enough one!"}"#,
+                &format!(
+                    r#"{{"password":"{}","passphrase":"{}"}}"#,
+                    common::password(),
+                    common::password()
+                ),
             ),
             &admin,
         ))
@@ -772,11 +795,12 @@ async fn the_passphrase_asks_for_the_password_and_older_files_keep_their_own() {
         StatusCode::OK
     );
     // The rules.
+    let too_short = format!(
+        r#"{{"password":"{}","passphrase":"too short"}}"#,
+        instance.password
+    );
     for (body, want) in [
-        (
-            r#"{"password":"correct horse battery","passphrase":"too short"}"#,
-            "at least 12",
-        ),
+        (too_short.as_str(), "at least 12"),
         (r#"{"keep":0}"#, "Keep must be 1 to 365"),
         (r#"{"keep":366}"#, "Keep must be 1 to 365"),
         // The count alone needs a passphrase set first, and no password.
@@ -797,7 +821,10 @@ async fn the_passphrase_asks_for_the_password_and_older_files_keep_their_own() {
             write(
                 Method::PUT,
                 "/api/backups",
-                &format!(r#"{{"password":"{PASSWORD}","passphrase":"{PASSPHRASE}","keep":30}}"#),
+                &format!(
+                    r#"{{"password":"{}","passphrase":"{}","keep":30}}"#,
+                    instance.password, passphrase
+                ),
             ),
             &admin,
         ))
@@ -815,9 +842,7 @@ async fn the_passphrase_asks_for_the_password_and_older_files_keep_their_own() {
 
     // A new passphrase makes a new salt and key.
     let old_salt = instance.stored_key_material().await.0;
-    let view = instance
-        .set_passphrase(&admin, "another fine passphrase 42")
-        .await;
+    let view = instance.set_passphrase(&admin, &common::password()).await;
     assert_eq!(view["keep"], 30, "the count stays");
     let (new_salt, new_key) = instance.stored_key_material().await;
     assert_ne!(old_salt, new_salt);
@@ -827,7 +852,7 @@ async fn the_passphrase_asks_for_the_password_and_older_files_keep_their_own() {
     let fresh = Instance::new().await;
     let cookie = fresh.sign_in().await;
     let res = fresh
-        .send(restore_request(&cookie, PASSPHRASE, &file))
+        .send(restore_request(&cookie, &passphrase, &file))
         .await;
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
 }
@@ -838,7 +863,8 @@ async fn the_check_makes_one_when_due_and_nothing_before_a_passphrase() {
     aethertap::backups::check(&instance.state).await.unwrap();
     assert!(!instance.dir.path().join("backups").exists());
     let admin = instance.sign_in().await;
-    instance.set_passphrase(&admin, PASSPHRASE).await;
+    let passphrase = common::password();
+    instance.set_passphrase(&admin, &passphrase).await;
     aethertap::backups::check(&instance.state).await.unwrap();
     assert_eq!(instance.backup_names().len(), 1);
     // The newest is not older than a day: nothing more.
@@ -858,10 +884,152 @@ async fn the_check_makes_one_when_due_and_nothing_before_a_passphrase() {
 }
 
 #[tokio::test]
+async fn a_backup_with_a_date_in_the_future_neither_blocks_nor_counts() {
+    let instance = Instance::new().await;
+    let admin = instance.sign_in().await;
+    let passphrase = common::password();
+    instance.set_passphrase(&admin, &passphrase).await;
+    let res = instance
+        .send(with_cookie(
+            write(Method::PUT, "/api/backups", r#"{"keep":1}"#),
+            &admin,
+        ))
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    // One file from years ago and one from a date yet to come, as a clock once wrong would
+    // leave behind.
+    let dir = instance.dir.path().join("backups");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("aethertap-20200101-000000.backup"), b"old").unwrap();
+    std::fs::write(dir.join("aethertap-20990101-000000.backup"), b"future").unwrap();
+    // The check is due: the newest that is not in the future is years old.
+    aethertap::backups::check(&instance.state).await.unwrap();
+    let names = instance.backup_names();
+    // The old file goes past the count; the future one is not deleted and counts for nothing.
+    assert!(
+        !names.contains(&"aethertap-20200101-000000.backup".to_owned()),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&"aethertap-20990101-000000.backup".to_owned()),
+        "{names:?}"
+    );
+    assert_eq!(names.len(), 2, "{names:?}");
+    // The newest that is not in the future is now: the next check makes nothing.
+    aethertap::backups::check(&instance.state).await.unwrap();
+    assert_eq!(instance.backup_names().len(), 2);
+}
+
+/// A database as it was before the deck cards' numbers changed: the first migration alone, an
+/// account, two decks with cards between them. Its bytes are what an older Aethertap backed up.
+async fn old_install_bytes() -> Vec<u8> {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("old.db");
+    let options =
+        sqlx::sqlite::SqliteConnectOptions::from_str(&format!("sqlite://{}", file.display()))
+            .unwrap()
+            .create_if_missing(true);
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .connect_with(options)
+        .await
+        .unwrap();
+    let migrations = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    let all = sqlx::migrate::Migrator::new(migrations).await.unwrap();
+    sqlx::migrate::Migrator::with_migrations(
+        all.migrations
+            .iter()
+            .filter(|m| m.version == 1)
+            .cloned()
+            .collect(),
+    )
+    .run(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO users (id, username, password_hash, must_change, created_at) VALUES (1, 'admin', 'old-hash', 0, 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO cards (scryfall_id, name, data, fetched_at) VALUES ('c1', 'Card One', '{}', 1), ('c2', 'Card Two', '{}', 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO decks (id, name, created_at, updated_at, user_id) VALUES (1, 'Deck A', 1, 1, 1), (2, 'Deck B', 1, 1, 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO deck_cards (deck_id, board, quantity, scryfall_id, position) VALUES (1, 'commander', 1, 'c1', 0), (1, 'main', 4, 'c2', 1), (2, 'main', 2, 'c1', 0), (2, 'side', 1, 'c2', 5)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    std::fs::read(&file).unwrap()
+}
+
+#[tokio::test]
+async fn a_backup_made_before_the_card_numbers_change_restores_with_its_cards() {
+    let plain = old_install_bytes().await;
+    // A real instance's passphrase and the key derived under its salt: the file carries that
+    // salt, so the restore derives the same key from it.
+    let source = Instance::new().await;
+    let admin = source.sign_in().await;
+    let passphrase = common::password();
+    source.set_passphrase(&admin, &passphrase).await;
+    let (salt, key) = source.stored_key_material().await;
+    let key: [u8; 32] = key.try_into().unwrap();
+
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::copy(&mut std::io::Cursor::new(&plain), &mut encoder).unwrap();
+    let gzip = encoder.finish().unwrap();
+    let mut nonce = [0u8; 24];
+    rand::fill(&mut nonce);
+    let aad = [b"AETPBK01".as_slice(), salt.as_slice()].concat();
+    let cipher = XChaCha20Poly1305::new(&Key::try_from(&key[..]).unwrap());
+    let sealed = cipher
+        .encrypt(
+            &XNonce::try_from(nonce.as_slice()).unwrap(),
+            Payload {
+                msg: &gzip,
+                aad: &aad,
+            },
+        )
+        .unwrap();
+    let mut file = Vec::new();
+    file.extend_from_slice(b"AETPBK01");
+    file.extend_from_slice(&salt);
+    file.extend_from_slice(&nonce);
+    file.extend_from_slice(&sealed);
+
+    let fresh = Instance::new().await;
+    let cookie = fresh.sign_in().await;
+    let res = fresh
+        .send(restore_request(&cookie, &passphrase, &file))
+        .await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT, "{}", text(res).await);
+    // Every card is there, under its number and its deck.
+    assert_eq!(count(&fresh, "SELECT COUNT(*) FROM deck_cards").await, 4);
+    assert_eq!(count(&fresh, "SELECT COUNT(*) FROM decks").await, 2);
+    // And the numbers are not given out again: a card made after the restore takes a new one.
+    sqlx::query("DELETE FROM deck_cards WHERE id = 4")
+        .execute(&fresh.state.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO deck_cards (deck_id, board, quantity, scryfall_id, position) VALUES (1, 'main', 1, 'c1', 9)")
+        .execute(&fresh.state.db)
+        .await
+        .unwrap();
+    let id: i64 = sqlx::query_scalar("SELECT id FROM deck_cards WHERE position = 9")
+        .fetch_one(&fresh.state.db)
+        .await
+        .unwrap();
+    assert_eq!(id, 5, "the deleted number was given out again");
+}
+
+#[tokio::test]
 async fn a_delete_of_the_last_file_leaves_the_instance_on() {
     let instance = Instance::new().await;
     let admin = instance.sign_in().await;
-    instance.set_passphrase(&admin, PASSPHRASE).await;
+    let passphrase = common::password();
+    instance.set_passphrase(&admin, &passphrase).await;
     instance.make_now(&admin).await;
     let name = instance.backup_names().remove(0);
     let req = with_cookie(

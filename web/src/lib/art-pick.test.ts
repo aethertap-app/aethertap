@@ -18,7 +18,6 @@ const scan = (id: string, dpi: number, change: Partial<MpcScan> = {}): MpcScan =
   id,
   name: `Card (${id})`,
   dpi,
-  size: 1,
   language: 'EN',
   source: 'Anyone',
   tags: [],
@@ -92,14 +91,23 @@ function printing(slots: (Slot | null)[], cards: Record<string, CardView>): Prin
   }
 }
 
-/** Answers MPC Autofill's batch search, and the scans' availability; `gone` names the ones Google
- * Drive will not give out. */
+/** Answers MPC Autofill's batch search and the server's ask about the scans; `gone` names the
+ * ones Google Drive will not give out, which the server answers null for. */
 function answered(results: Record<string, MpcScan[]>, gone: string[] = []) {
-  return vi.fn(async (url: unknown) => {
+  return vi.fn(async (url: unknown, init?: { body?: string }) => {
     const u = String(url)
     if (u === '/api/mpc/batch') return { ok: true, status: 200, json: async () => ({ results }) }
-    const id = u.slice('/img/mpc/'.length).split('?')[0] ?? ''
-    return { ok: !gone.includes(id), status: gone.includes(id) ? 404 : 200 }
+    if (u === '/api/mpc/first-available') {
+      const body = JSON.parse(String(init?.body)) as { cards: string[][] }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          found: body.cards.map((scans) => scans.find((id) => !gone.includes(id)) ?? null),
+        }),
+      }
+    }
+    return { ok: true, status: 200 }
   })
 }
 
@@ -177,14 +185,27 @@ describe('pickArt', () => {
     expect(slots[0]).toEqual({ ...flagged, art: asArt(mpcScan), by_hand: false, not_found: false })
   })
 
-  type Asked = { names: string[]; tags: string[]; contributors: string[]; min_dpi: number | null }
-  /** MPC Autofill with one answer for WillieTanner's scans and one for everything else; null fails. */
+  type Asked = {
+    names: string[]
+    tags: string[]
+    contributors: string[]
+    min_dpi: number | null
+    language?: string
+    text?: string
+  }
+  /** MPC Autofill with one answer for WillieTanner's scans and one for everything else; null fails.
+   * The server's ask about the scans answers the first scan of each card. */
   function twoSearches(first: Record<string, MpcScan[]> | null, fallback: Record<string, MpcScan[]> | null) {
     const asked: Asked[] = []
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: unknown, init?: { body?: string }) => {
-        if (String(url) !== '/api/mpc/batch') return { ok: true, status: 200 }
+        const u = String(url)
+        if (u === '/api/mpc/first-available') {
+          const body = JSON.parse(String(init?.body)) as { cards: string[][] }
+          return { ok: true, status: 200, json: async () => ({ found: body.cards.map((scans) => scans[0] ?? null) }) }
+        }
+        if (u !== '/api/mpc/batch') return { ok: true, status: 200 }
         const body = JSON.parse(String(init?.body)) as Asked
         asked.push(body)
         const results = body.contributors[0] === WILLIE_TANNER ? fallback : first
@@ -229,6 +250,98 @@ describe('pickArt', () => {
     expect(out.slots).toEqual(slots0)
     expect(out.failed).toBe(2)
   })
+
+  it('asks the server for the scans in rank order, six of a card at most', async () => {
+    const scans = [
+      scan('low', 600),
+      scan('best', 1500),
+      scan('mid', 900),
+      scan('x', 500),
+      scan('y', 400),
+      scan('z', 300),
+      scan('w', 200),
+    ]
+    const asked: string[][][] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: unknown, init?: { body?: string }) => {
+        if (String(url) === '/api/mpc/batch') {
+          return { ok: true, status: 200, json: async () => ({ results: { 'Sol Ring': scans } }) }
+        }
+        if (String(url) === '/api/mpc/first-available') {
+          asked.push((JSON.parse(String(init?.body)) as { cards: string[][] }).cards)
+          return { ok: true, status: 200, json: async () => ({ found: ['best'] }) }
+        }
+        return { ok: true, status: 200 }
+      }),
+    )
+    const { slots } = await pickArt(
+      printing([{ card: 'c1', face: 0, art: null }], { c1: card({ name: 'Sol Ring' }) }),
+      wanted(),
+      () => {},
+    )
+    // The scans asked about are the ranked ones, best first, and no more than six of them.
+    expect(asked).toEqual([[['best', 'mid', 'low', 'x', 'y', 'z']]])
+    expect(slots[0]).toEqual({
+      card: 'c1',
+      face: 0,
+      art: asArt(scan('best', 1500)),
+      by_hand: false,
+      not_found: false,
+    })
+  })
+
+  it('asks the fallback search for the card the server answered null for', async () => {
+    const asked = twoSearches({ Birds: [retro] }, { 'Sol Ring': [willie] })
+    const { slots } = await pickArt(printing(slots0, cards), wanted(), () => {})
+    // Sol Ring's scans answered null, so the fallback search ran for it alone.
+    expect(asked.map((a) => a.names)).toEqual([['Sol Ring', 'Birds'], ['Sol Ring']])
+    expect(slots.map((s) => s?.art?.id)).toEqual(['willie', 'retro'])
+  })
+
+  it('sends the chosen language and text, and not them on the fallback search', async () => {
+    const asked = twoSearches({}, { 'Sol Ring': [willie], Birds: [retro] })
+    await pickArt(printing(slots0, cards), wanted({ language: 'IT', text: ' Guay ' }), () => {})
+    // The words go trimmed, as the ranking takes them.
+    expect(asked[0]).toMatchObject({ language: 'IT', text: 'Guay' })
+    // The fallback contributor accepts other languages on purpose and takes no words.
+    expect(asked[1]).not.toHaveProperty('language')
+    expect(asked[1]).not.toHaveProperty('text')
+  })
+
+  it('keeps the art a card has when the ask about its scans fails', async () => {
+    const kept: Slot = { card: 'c1', face: 0, art: { id: 'old', name: 'Old', dpi: 600, source: 'MPC' } }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: unknown) => {
+        if (String(url) === '/api/mpc/batch') {
+          return { ok: true, status: 200, json: async () => ({ results: { 'Sol Ring': [mpcScan] } }) }
+        }
+        throw new Error('down')
+      }),
+    )
+    const { slots, failed } = await pickArt(printing([kept], { c1: card({ name: 'Sol Ring' }) }), wanted(), () => {})
+    // The failed request leaves the card what it has, counted as failed, not as nothing found.
+    expect(slots).toEqual([kept])
+    expect(failed).toBe(1)
+  })
+
+  it('keeps the art a card has when the server answers busy for it', async () => {
+    const kept: Slot = { card: 'c1', face: 0, art: { id: 'old', name: 'Old', dpi: 600, source: 'MPC' } }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: unknown) => {
+        if (String(url) === '/api/mpc/batch') {
+          return { ok: true, status: 200, json: async () => ({ results: { 'Sol Ring': [mpcScan] } }) }
+        }
+        return { ok: true, status: 200, json: async () => ({ found: ['busy'] }) }
+      }),
+    )
+    const { slots, failed } = await pickArt(printing([kept], { c1: card({ name: 'Sol Ring' }) }), wanted(), () => {})
+    // A busy card keeps what it has too, and no fallback search runs for it.
+    expect(slots).toEqual([kept])
+    expect(failed).toBe(1)
+  })
 })
 
 describe('artOutcome', () => {
@@ -245,6 +358,15 @@ describe('artOutcome', () => {
     expect(artOutcome(slot(WILLIE_TANNER, 800), wanted())).toBe('fallback')
     expect(artOutcome(slot(WILLIE_TANNER, 1200), wanted({ tags: ['Retro'] }))).toBe('fallback')
     expect(artOutcome(slot(WILLIE_TANNER, 800), wanted({ contributors: [WILLIE_TANNER] }))).toBe('choice')
+  })
+  it('counts art picked by hand under Your choice whatever its contributor', () => {
+    const hand: Slot = {
+      card: 'c',
+      face: 0,
+      art: { id: 'a', name: 'a', dpi: 400, source: WILLIE_TANNER },
+      by_hand: true,
+    }
+    expect(artOutcome(hand, wanted({ tags: ['Retro'] }))).toBe('choice')
   })
   it('counts the slots no search has touched under all alone', () => {
     const counts = countOutcomes(

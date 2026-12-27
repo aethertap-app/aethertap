@@ -5,12 +5,14 @@ import android.content.res.Configuration
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.view.View
+import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 /** How much room Android's own areas take at the screen's edges, in the page's px. */
 data class Edges(
@@ -19,7 +21,8 @@ data class Edges(
   val keyboard: Boolean,
   val hole: Hole?,
 ) {
-  /** The camera cutout's left and right at the top of the screen. */
+  /** The camera cutout's left and right at the top of the screen. Only the pages of a server on 0.0.2 or older
+   * read it, and they fail without it. */
   data class Hole(val left: Int, val right: Int)
 }
 
@@ -28,6 +31,12 @@ internal fun cssPixels(px: Int, density: Float): Int = ceil(px / density).toInt(
 
 class MainActivity : TauriActivity() {
   private var whole = false
+  private var page: WebView? = null
+
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    page = webView
+  }
 
   // The screen's edges as the last insets said them, and null until the first insets arrive.
   @Volatile
@@ -70,15 +79,15 @@ class MainActivity : TauriActivity() {
     // The bars' icons and the window's colour follow the look, at start and on every change.
     followLook()
     // The page reaches the bottom edge and keeps clear of Android's areas with the state's edges;
-    // only the sides stay padded, and the keyboard lifts the page while it is open. At the table
-    // the page takes the whole screen.
+    // only the sides stay padded, and the keyboard lifts the page while it is open, at the table
+    // too, so what is typed on a tile at the bottom is not hidden under it.
     ViewCompat.setOnApplyWindowInsetsListener(findViewById<View>(android.R.id.content)) { view, insets ->
       val keyboard = insets.isVisible(WindowInsetsCompat.Type.ime())
       val sides = insets.getInsets(
         WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
       )
       val bottom = if (keyboard) insets.getInsets(WindowInsetsCompat.Type.ime()).bottom else 0
-      if (whole) view.setPadding(0, 0, 0, 0) else view.setPadding(sides.left, 0, sides.right, bottom)
+      if (whole) view.setPadding(0, 0, 0, bottom) else view.setPadding(sides.left, 0, sides.right, bottom)
       reportEdges(insets, keyboard)
       WindowInsetsCompat.CONSUMED
     }
@@ -129,9 +138,11 @@ class MainActivity : TauriActivity() {
     if (hasFocus) hideStatusBar()
   }
 
-  // The activity handles uiMode itself, so a change of look arrives here and not as a restart.
+  // The activity handles these itself, so a change of look or of the font size arrives here and not
+  // as a restart; the page takes the font size by itself only when it is made.
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
     followLook()
+    page?.settings?.textZoom = (newConfig.fontScale * 100).roundToInt()
   }
 }

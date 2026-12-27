@@ -32,6 +32,7 @@ pub mod spoilers;
 pub mod story;
 pub mod time;
 pub mod totp;
+pub mod update;
 pub mod users;
 mod web;
 
@@ -53,6 +54,8 @@ pub struct AppState {
     pub data: PathBuf,
     /// One backup or restore at a time.
     pub backup_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+    /// The decks a refresh is running for, so a second request for one answers at once.
+    pub refreshing: decks::Refreshing,
     /// WebAuthn ceremonies that started but have not finished, in memory by a random id.
     pub ceremonies: passkeys::Ceremonies,
     /// The reverse proxies that may connect; with none, anyone may.
@@ -74,6 +77,7 @@ pub async fn start(data: &Path) -> AppResult<AppState> {
         news,
         data: data.to_path_buf(),
         backup_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+        refreshing: decks::Refreshing::default(),
         ceremonies: passkeys::Ceremonies::default(),
         proxies: Vec::new(),
     })

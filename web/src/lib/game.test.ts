@@ -21,9 +21,14 @@ import {
   facingRotate,
   finishedGame,
   forfeit,
+  keepGame,
   layoutsFor,
   loadGame,
+  loadGames,
+  loadStored,
   loadUnsent,
+  markSent,
+  migrateStored,
   newGame,
   pauseTurn,
   pickDistinctColours,
@@ -41,6 +46,7 @@ import {
   setWatch,
   startGame,
   startingLife,
+  takeGame,
   transposeLayout,
   undoLast,
   unclaimSeat,
@@ -48,6 +54,7 @@ import {
   waitsForRetry,
   winnerSeat,
   withoutGame,
+  writerId,
   type Game,
   type GameDeck,
   type Layout,
@@ -64,9 +71,16 @@ function stubStorage(): Map<string, string> {
     getItem: (k: string) => store.get(k) ?? null,
     setItem: (k: string, v: string) => void store.set(k, String(v)),
     removeItem: (k: string) => void store.delete(k),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size
+    },
   })
   return store
 }
+
+/** The user's id, as the stored games are kept by it. */
+const dana = 1
 
 const seat = (_id: number, name: string, commanders: string[] = []): NewSeat => ({
   who: { kind: 'guest' },
@@ -543,17 +557,36 @@ describe('the counters', () => {
   })
   it('counts round to the next seat not out after first when first is out', () => {
     let game = setOut(aGame(), 0, true)
-    // Active is 0, out; the turn counts round to 1, the next seat not out after it.
+    // Active is 0, out; the turn counts round to 1, the next seat not out after it, and lifts
+    // when the walk steps over the seat that started.
     game = advanceTurn(game)
     expect(game.active).toBe(1)
-    expect(game.turn).toBe(2)
+    expect(game.turn).toBe(1)
     game = advanceTurn(game) // 1 to 2
-    expect(game.turn).toBe(2)
+    expect(game.turn).toBe(1)
     game = advanceTurn(game) // 2 to 3
-    expect(game.turn).toBe(2)
+    expect(game.turn).toBe(1)
     game = advanceTurn(game) // 3 to 1, past the out seat 0
     expect(game.active).toBe(1)
-    expect(game.turn).toBe(3)
+    expect(game.turn).toBe(2)
+  })
+  it('keeps the turn while the seat that started dies on its own turn', () => {
+    // The first player dies on their own turn 5: players 2, 3 and 4 play turn 5, then turn 6.
+    let game = aGame()
+    for (let i = 0; i < 16; i++) game = advanceTurn(game)
+    expect(game.turn).toBe(5)
+    expect(game.active).toBe(0)
+    game = setOut(game, 0, true)
+    game = advanceTurn(game) // 0 (out) to 1: the walk does not step over the seat that started
+    expect(game.active).toBe(1)
+    expect(game.turn).toBe(5)
+    game = advanceTurn(game) // 1 to 2
+    expect(game.turn).toBe(5)
+    game = advanceTurn(game) // 2 to 3
+    expect(game.turn).toBe(5)
+    game = advanceTurn(game) // 3 to 1, past the out seat 0: the turn lifts
+    expect(game.active).toBe(1)
+    expect(game.turn).toBe(6)
   })
   it('passes to nobody when every other seat is out, and stays as it is', () => {
     let game = aGame()
@@ -640,9 +673,63 @@ describe('undo', () => {
     expect(undoLast(turned).history).toEqual([])
   })
 
+  it('puts the reason a seat went out back when its Revive is undone', () => {
+    const game = changePoison(aGame(), 1, 10)
+    expect(game.seats[1]?.out).toBe(true)
+    expect(game.seats[1]?.out_by).toBe('poison')
+    const revived = setOut(game, 1, false)
+    expect(revived.seats[1]?.out_by).toBeNull()
+    const undone = undoLast(revived)
+    expect(undone.seats[1]?.out).toBe(true)
+    expect(undone.seats[1]?.out_by).toBe('poison')
+    // A forfeit carries its reason the same way.
+    const gone = forfeit(aGame(), 2)
+    const back = setOut(gone, 2, false)
+    const reversed = undoLast(back)
+    expect(reversed.seats[2]?.out).toBe(true)
+    expect(reversed.seats[2]?.out_by).toBe('forfeit')
+  })
+
   it('with nothing to undo leaves the game as it is', () => {
     const game = aGame()
     expect(undoLast(game)).toBe(game)
+  })
+})
+
+describe('the history lines', () => {
+  const t0 = 1_764_000_000_000
+  it('keeps one seat\u2019s taps one line also when another seat\u2019s taps come between', () => {
+    const game = aGame()
+    const hurt = changeLife(game, 1, -5, t0)
+    const other = changeLife(hurt, 2, 2, t0 + 500)
+    const back = changeLife(other, 1, -3, t0 + 1000)
+    // Seat 1's two taps are one line; the seat 2 tap between them is its own.
+    expect(back.history).toHaveLength(2)
+    expect(back.history[0]).toMatchObject({ seat: 1, delta: -8 })
+    expect(back.history[1]).toMatchObject({ seat: 2, delta: 2 })
+    // Undo gives back exactly the life the line says.
+    const first = undoLast(back)
+    expect(first.seats[2]?.life).toBe(40)
+    const second = undoLast(first)
+    expect(second.seats[1]?.life).toBe(40)
+  })
+  it('drops a line whose taps cancel out', () => {
+    const game = aGame()
+    const hurt = changeLife(game, 1, -5, t0)
+    const other = changeLife(hurt, 2, 2, t0 + 500)
+    const even = changeLife(other, 1, 5, t0 + 1000)
+    // The sum is 0: no line of the taps, and Undo has nothing of them to give back.
+    expect(even.seats[1]?.life).toBe(40)
+    expect(even.history).toHaveLength(1)
+    expect(even.history[0]).toMatchObject({ seat: 2, delta: 2 })
+    expect(undoLast(even).seats[2]?.life).toBe(40)
+  })
+  it('starts a new line once the window has passed', () => {
+    const game = aGame()
+    const hurt = changeLife(game, 1, -5, t0)
+    const later = changeLife(hurt, 1, -3, t0 + 1500)
+    expect(later.history).toHaveLength(2)
+    expect(later.history[1]).toMatchObject({ seat: 1, delta: -3 })
   })
 })
 
@@ -791,8 +878,8 @@ describe('the turn time', () => {
       ],
       history: [],
     }
-    localStorage.setItem('aethertap:game:dana', JSON.stringify(stored))
-    const loaded = loadGame('dana')
+    localStorage.setItem('aethertap:game:1:old', JSON.stringify({ game: stored, changed: 0, base: null, sent: false }))
+    const loaded = loadGame(dana, 'old')
     expect(loaded?.turn_since).toBe(0)
     expect(loaded?.seats[0]?.time_ms).toBe(0)
     // A seat stored without counters carries none: poison and tax stay with their own fields.
@@ -814,33 +901,45 @@ describe('the turn time', () => {
     expect(finished.seats[0]?.counters).toEqual([{ kind: 'poison', name: '', value: 4 }])
     expect(finished.seats[0]?.time_ms).toBe(760000)
   })
+
+  it('counts the running turn when the clock is stopped before the game is finished', () => {
+    // The table and the Games page stop the clock before they build the finished game, so the
+    // turn being played counts in the seat's time.
+    const running = resumeTurn(aGame(), 1000)
+    const paused = pauseTurn(running, 4000)
+    const finished = finishedGame(paused, 0, 5000)
+    expect(finished.seats[0]?.time_ms).toBe(3000)
+  })
 })
 
 describe('the stored game', () => {
-  it('saves and loads one game per user per device', () => {
+  it('saves and loads one game per user per device, each at its own key', () => {
     const store = stubStorage()
     const game = aGame()
-    saveGame('dana', game)
-    // Every save stamps the moment it was made, so the stored game carries an updated_at.
-    const stored = JSON.parse(store.get('aethertap:game:dana') ?? 'null')
-    expect(stored).toEqual({ ...game, updated_at: expect.any(Number) })
-    expect(loadGame('dana')).toEqual({ ...game, facing: 'own', updated_at: expect.any(Number) })
-    // Another user has no game, however full the device is.
-    expect(loadGame('gus')).toBeNull()
+    saveGame(dana, game)
+    // A save is a player's change: the moment it was made is this device's own now, the server
+    // does not have this state yet, and the entry holds the game beside them.
+    const stored = JSON.parse(store.get(`aethertap:game:${dana}:${game.id}`) ?? 'null')
+    expect(stored).toMatchObject({ changed: expect.any(Number), base: null, sent: false })
+    expect(stored.game.id).toBe(game.id)
+    expect(loadGame(dana, game.id)).toEqual({ ...game, facing: 'own' })
+    // Another game of the user has its own key, and another user none of this one.
+    expect(loadGame(dana, 'some-other-game')).toBeNull()
+    expect(loadGame(2, game.id)).toBeNull()
   })
 
   it('saves and loads the opening and the playing state, so a reload shows the same game', () => {
     stubStorage()
     // A fresh game waits for the play button with its rolls; a reload shows the same rolls.
     const game = newGame('commander', 40, 'two-facing', [seat(1, 'Bren'), seat(2, 'Tavy')])
-    saveGame('dana', game)
-    const loaded = loadGame('dana')
+    saveGame(dana, game)
+    const loaded = loadGame(dana, game.id)
     expect(loaded?.playing).toBe(false)
     expect(loaded?.opening).toEqual(game.opening)
     // Once the game has started, the opening is put away and the reload shows it playing.
     const started = startGame(loaded ?? game, 1_764_000_900_000)
-    saveGame('dana', started)
-    const back = loadGame('dana')
+    saveGame(dana, started)
+    const back = loadGame(dana, game.id)
     expect(back?.playing).toBe(true)
     expect(back?.opening).toBeNull()
     expect(back?.turn_since).toBe(0)
@@ -869,20 +968,21 @@ describe('the stored game', () => {
 
   it('treats a value that does not parse, or is no game, as no game', () => {
     stubStorage()
-    localStorage.setItem('aethertap:game:dana', 'not json at all')
-    expect(loadGame('dana')).toBeNull()
-    localStorage.setItem('aethertap:game:dana', JSON.stringify({ hello: 'world' }))
-    expect(loadGame('dana')).toBeNull()
-    localStorage.setItem('aethertap:game:dana', 'null')
-    expect(loadGame('dana')).toBeNull()
+    localStorage.setItem('aethertap:game:1:bad', 'not json at all')
+    expect(loadGame(dana, 'bad')).toBeNull()
+    localStorage.setItem('aethertap:game:1:bad', JSON.stringify({ hello: 'world' }))
+    expect(loadGame(dana, 'bad')).toBeNull()
+    localStorage.setItem('aethertap:game:1:bad', JSON.stringify({ game: null, changed: 0, base: null, sent: false }))
+    expect(loadGame(dana, 'bad')).toBeNull()
   })
 
   it('clears the stored game', () => {
     const store = stubStorage()
-    saveGame('dana', aGame())
-    clearGame('dana')
-    expect(store.has('aethertap:game:dana')).toBe(false)
-    expect(loadGame('dana')).toBeNull()
+    const game = aGame()
+    saveGame(dana, game)
+    clearGame(dana, game.id)
+    expect(store.has(`aethertap:game:${dana}:${game.id}`)).toBe(false)
+    expect(loadGame(dana, game.id)).toBeNull()
   })
 
   it('loads a game stored before the counters, with the missing fields empty', () => {
@@ -897,8 +997,8 @@ describe('the stored game', () => {
       turn: 3,
       seats: [{ who: { kind: 'player', id: 1 }, name: 'Bren', colour: 'slate', art: null, deck: null, life: 35 }],
     }
-    localStorage.setItem('aethertap:game:dana', JSON.stringify(old))
-    const game = loadGame('dana')
+    localStorage.setItem('aethertap:game:1:abc', JSON.stringify({ game: old, changed: 0, base: null, sent: false }))
+    const game = loadGame(dana, 'abc')
     expect(game).not.toBeNull()
     expect(game?.turn).toBe(3)
     expect(game?.history).toEqual([])
@@ -952,15 +1052,23 @@ describe('the stored game', () => {
 
   it('keeps the facing a stored game chose', () => {
     stubStorage()
-    saveGame('dana', { ...aGame(), facing: 0 })
-    expect(loadGame('dana')?.facing).toBe(0)
-    saveGame('dana', { ...aGame(), facing: 270 })
-    expect(loadGame('dana')?.facing).toBe(270)
+    const flat = { ...aGame(), facing: 0 as const }
+    saveGame(dana, flat)
+    expect(loadGame(dana, flat.id)?.facing).toBe(0)
+    const turned = { ...aGame(), facing: 270 as const }
+    saveGame(dana, turned)
+    expect(loadGame(dana, turned.id)?.facing).toBe(270)
     // A game stored with the old switch loads its true as 0, and its false as 'own'.
-    localStorage.setItem('aethertap:game:dana', JSON.stringify({ ...aGame(), facing: true }))
-    expect(loadGame('dana')?.facing).toBe(0)
-    localStorage.setItem('aethertap:game:dana', JSON.stringify({ ...aGame(), facing: false }))
-    expect(loadGame('dana')?.facing).toBe('own')
+    localStorage.setItem(
+      'aethertap:game:1:switched',
+      JSON.stringify({ game: { ...aGame(), facing: true }, changed: 0, base: null, sent: false }),
+    )
+    expect(loadGame(dana, 'switched')?.facing).toBe(0)
+    localStorage.setItem(
+      'aethertap:game:1:switched',
+      JSON.stringify({ game: { ...aGame(), facing: false }, changed: 0, base: null, sent: false }),
+    )
+    expect(loadGame(dana, 'switched')?.facing).toBe('own')
   })
 })
 
@@ -1228,29 +1336,170 @@ describe('finishedGame', () => {
   })
 })
 
+describe('what the server knows of a stored game', () => {
+  it('keeps a clock change as it is, with changed and sent as they were', () => {
+    stubStorage()
+    const game = aGame()
+    saveGame(dana, game)
+    const before = loadStored(dana, game.id)
+    // A player's change: sent is false and changed is now.
+    expect(before?.sent).toBe(false)
+    // The turn clock stops and starts: kept, but not a player's change.
+    const paused = pauseTurn(resumeTurn(game, 1_764_000_000_000), 1_764_000_060_000)
+    expect(paused.turn_since).toBe(0)
+    keepGame(dana, paused)
+    const after = loadStored(dana, game.id)
+    expect(after?.game.turn_since).toBe(0)
+    expect(after?.changed).toBe(before?.changed)
+    expect(after?.sent).toBe(false)
+  })
+  it('keeps a copy taken from the server as sent, with its moment as the base', () => {
+    stubStorage()
+    const game = aGame()
+    takeGame(dana, game, 1_764_000_000_000)
+    const stored = loadStored(dana, game.id)
+    expect(stored?.base).toBe(1_764_000_000_000)
+    expect(stored?.sent).toBe(true)
+    // A send that went through settles the copy only while its state is still the one stored:
+    // the server's moment is the new base, and the copy is sent when nothing changed meanwhile.
+    const entry = (changed: number) => JSON.stringify({ game, changed, base: null, sent: false })
+    localStorage.setItem('aethertap:game:1:send', entry(100))
+    markSent(dana, 'send', 200, 100)
+    expect(loadStored(dana, 'send')).toMatchObject({ base: 200, sent: true })
+    // A change made meanwhile: the send settles on the old state, and the copy is not sent.
+    localStorage.setItem('aethertap:game:1:send', entry(101))
+    markSent(dana, 'send', 200, 100)
+    expect(loadStored(dana, 'send')).toMatchObject({ base: 200, sent: false })
+    // A save keeps the base and marks the copy not sent.
+    saveGame(dana, game)
+    expect(loadStored(dana, game.id)).toMatchObject({ base: 1_764_000_000_000, sent: false })
+  })
+  it('lists every stored game of the user, and leaves a bad value out', () => {
+    stubStorage()
+    const first = aGame()
+    const second = aGame()
+    saveGame(dana, first)
+    saveGame(dana, second)
+    saveGame(2, aGame())
+    localStorage.setItem('aethertap:game:1:bad', 'not json')
+    const stored = loadGames(dana)
+    expect(stored.map((e) => e.game.id).sort()).toEqual([first.id, second.id].sort())
+    expect(loadGames(2)).toHaveLength(1)
+  })
+  it('keeps the writer id once per device', () => {
+    stubStorage()
+    const first = writerId()
+    expect(first).not.toBe('')
+    expect(writerId()).toBe(first)
+  })
+  it('catches a write that throws, so a full storage never breaks a tap', () => {
+    const store = stubStorage()
+    const game = aGame()
+    saveGame(dana, game)
+    // The storage is full from here on: every write throws.
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: () => {
+        throw new DOMException('quota exceeded')
+      },
+      removeItem: (k: string) => void store.delete(k),
+      key: (i: number) => [...store.keys()][i] ?? null,
+      get length() {
+        return store.size
+      },
+    })
+    // The tap goes on: nothing throws, and the game in memory is the one after the tap.
+    const next = changeLife(game, 0, -5)
+    expect(() => saveGame(dana, next)).not.toThrow()
+    expect(next.seats[0]?.life).toBe(35)
+  })
+})
+
+describe('the move from the old keys', () => {
+  it('moves the stored game and the waiting list to the user\u2019s id, and removes the old', () => {
+    const store = stubStorage()
+    const game = aGame()
+    localStorage.setItem('aethertap:game:dana', JSON.stringify({ ...game, updated_at: 1_764_000_000_000 }))
+    const waiting = finishedGame(aGame(), null)
+    localStorage.setItem('aethertap:unsent:dana', JSON.stringify([waiting]))
+    migrateStored(dana, 'dana')
+    // The game moves to its own key with base null and not sent, and its old moment is changed.
+    expect(loadGame(dana, game.id)).toMatchObject({ id: game.id })
+    expect(loadStored(dana, game.id)).toMatchObject({ changed: 1_764_000_000_000, base: null, sent: false })
+    // The waiting list moves to the user's id.
+    expect(loadUnsent(dana)).toEqual([waiting])
+    // The old keys go, and a mark keeps the move from running again.
+    expect(store.has('aethertap:game:dana')).toBe(false)
+    expect(store.has('aethertap:unsent:dana')).toBe(false)
+    expect(store.has('aethertap:moved:dana')).toBe(true)
+  })
+  it('runs once, and a second run leaves what the new keys hold', () => {
+    stubStorage()
+    const game = aGame()
+    localStorage.setItem('aethertap:game:dana', JSON.stringify(game))
+    migrateStored(dana, 'dana')
+    // A player's change under the new keys after the move.
+    const changed = changeLife(game, 0, -5)
+    saveGame(dana, changed)
+    // The move does not run again over it.
+    migrateStored(dana, 'dana')
+    expect(loadGame(dana, game.id)?.seats[0]?.life).toBe(35)
+  })
+  it('leaves the old keys when the move cannot be written whole', () => {
+    const store = stubStorage()
+    const game = aGame()
+    store.set('aethertap:game:dana', JSON.stringify(game))
+    // The storage is full from here on: every write throws.
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: () => {
+        throw new DOMException('quota exceeded')
+      },
+      removeItem: (k: string) => void store.delete(k),
+      key: (i: number) => [...store.keys()][i] ?? null,
+      get length() {
+        return store.size
+      },
+    })
+    // Nothing is lost: the old key stays, and the move is tried again next time.
+    expect(() => migrateStored(dana, 'dana')).not.toThrow()
+    expect(store.has('aethertap:game:dana')).toBe(true)
+  })
+})
+
 describe('the unsent list', () => {
   it('starts empty and keeps what is pushed to it, oldest first', () => {
     stubStorage()
-    expect(loadUnsent('dana')).toEqual([])
+    expect(loadUnsent(dana)).toEqual([])
     const first = finishedGame(aGame(), null)
-    expect(pushUnsent('dana', first)).toHaveLength(1)
-    expect(loadUnsent('dana')).toEqual([first])
+    expect(pushUnsent(dana, first)).toHaveLength(1)
+    expect(loadUnsent(dana)).toEqual([first])
     const second = finishedGame(aGame(), 1)
-    pushUnsent('dana', second)
-    expect(loadUnsent('dana')).toEqual([first, second])
+    pushUnsent(dana, second)
+    expect(loadUnsent(dana)).toEqual([first, second])
+  })
+  it('never holds the same game twice', () => {
+    stubStorage()
+    const game = aGame()
+    const first = finishedGame(game, null)
+    pushUnsent(dana, first)
+    // The same game ended again, with another winner: it replaces what waits of it, once.
+    const again = finishedGame(game, 1)
+    pushUnsent(dana, again)
+    expect(loadUnsent(dana)).toEqual([again])
   })
   it('clears when the list is emptied and reads a bad value as none', () => {
     const store = stubStorage()
-    pushUnsent('dana', finishedGame(aGame(), null))
-    expect(store.has('aethertap:unsent:dana')).toBe(true)
-    saveUnsent('dana', [])
-    expect(store.has('aethertap:unsent:dana')).toBe(false)
-    expect(loadUnsent('dana')).toEqual([])
+    pushUnsent(dana, finishedGame(aGame(), null))
+    expect(store.has('aethertap:unsent:1')).toBe(true)
+    saveUnsent(dana, [])
+    expect(store.has('aethertap:unsent:1')).toBe(false)
+    expect(loadUnsent(dana)).toEqual([])
     // A value that does not parse, or is not a list, is no list.
-    localStorage.setItem('aethertap:unsent:dana', 'not json')
-    expect(loadUnsent('dana')).toEqual([])
-    localStorage.setItem('aethertap:unsent:dana', JSON.stringify({ hello: 'world' }))
-    expect(loadUnsent('dana')).toEqual([])
+    localStorage.setItem('aethertap:unsent:1', 'not json')
+    expect(loadUnsent(dana)).toEqual([])
+    localStorage.setItem('aethertap:unsent:1', JSON.stringify({ hello: 'world' }))
+    expect(loadUnsent(dana)).toEqual([])
   })
 })
 
@@ -1288,37 +1537,37 @@ describe('sendWaiting', () => {
   it('keeps a game the session ended (401) or is held (403) for, and refuses none', async () => {
     stubStorage()
     const held = finishedGame(aGame(), null)
-    pushUnsent('dana', held)
+    pushUnsent(dana, held)
     const send = vi.fn(async () => {
       throw new ApiError(403, 'Set up two factor')
     })
-    const result = await sendWaiting('dana', send)
+    const result = await sendWaiting(dana, send)
     expect(result).toMatchObject({ sent: 0, refused: 0, message: null, waiting: 1 })
-    expect(loadUnsent('dana')).toEqual([held])
+    expect(loadUnsent(dana)).toEqual([held])
   })
   it('drops a real refusal with its reason', async () => {
     stubStorage()
     const refused = finishedGame(aGame(), null)
-    pushUnsent('dana', refused)
+    pushUnsent(dana, refused)
     const send = vi.fn(async () => {
       throw new ApiError(400, 'A game holds 2 to 6 seats')
     })
-    const result = await sendWaiting('dana', send)
+    const result = await sendWaiting(dana, send)
     expect(result).toMatchObject({ sent: 0, refused: 1, message: 'A game holds 2 to 6 seats', waiting: 0 })
-    expect(loadUnsent('dana')).toEqual([])
+    expect(loadUnsent(dana)).toEqual([])
   })
   it('keeps a game finished in another tab meanwhile, letting only the sent one go', async () => {
     stubStorage()
     const first = finishedGame(aGame(), null)
     const other = finishedGame(aGame(), 1)
-    pushUnsent('dana', first)
+    pushUnsent(dana, first)
     const send = vi.fn(async () => {
       // Another tab finishes a game while this send goes; the list as it stands holds both.
-      pushUnsent('dana', other)
+      pushUnsent(dana, other)
     })
-    const result = await sendWaiting('dana', send)
+    const result = await sendWaiting(dana, send)
     expect(result).toMatchObject({ sent: 1, refused: 0, waiting: 1 })
-    expect(loadUnsent('dana')).toEqual([other])
+    expect(loadUnsent(dana)).toEqual([other])
   })
 })
 describe('pickDistinctColours', () => {
@@ -1360,7 +1609,6 @@ describe('lendersOf', () => {
     deck_id,
     name: `Deck ${deck_id}`,
     format: null,
-    commander: null,
     commanders: [],
     art: null,
   })
@@ -1396,7 +1644,7 @@ describe('claimSeat and unclaimSeat', () => {
   const claim: SeatClaim = {
     who: { kind: 'user', id: 1 },
     name: 'Dan the third',
-    deck: { id: 7, name: 'Partner decks', commander: 'Urza and Lorthos' },
+    deck: { id: 7, name: 'Partner decks' },
     commanders: ['Urza, Lord High Artificer', 'Lorthos, the Tidemaker'],
     art: '/img/mpc/drive-one?w=600',
   }
@@ -1405,7 +1653,7 @@ describe('claimSeat and unclaimSeat', () => {
     const seat = game.seats[0]
     expect(seat?.who).toEqual({ kind: 'user', id: 1 })
     expect(seat?.name).toBe('Dan the third')
-    expect(seat?.deck).toEqual({ id: 7, name: 'Partner decks', commander: 'Urza and Lorthos' })
+    expect(seat?.deck).toEqual({ id: 7, name: 'Partner decks' })
     expect(seat?.commanders).toEqual(['Urza, Lord High Artificer', 'Lorthos, the Tidemaker'])
     expect(seat?.art).toBe('/img/mpc/drive-one?w=600')
     // The other seat is left as it was.

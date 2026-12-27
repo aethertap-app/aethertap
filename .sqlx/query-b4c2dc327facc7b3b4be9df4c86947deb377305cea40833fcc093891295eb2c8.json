@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO live_games (device_id, host, state, started_at, updated_at, created_at)\n           VALUES (?, ?, ?, ?, ?, ?)\n           ON CONFLICT(device_id) DO UPDATE\n           SET state = excluded.state, updated_at = excluded.updated_at,\n               started_at = excluded.started_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "b4c2dc327facc7b3b4be9df4c86947deb377305cea40833fcc093891295eb2c8"
+}

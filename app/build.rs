@@ -9,7 +9,6 @@ const COMMANDS: &[&str] = &[
     "call",
     "kept",
     "wait",
-    "send",
     "savePicture",
     "sendPicture",
     "sendText",

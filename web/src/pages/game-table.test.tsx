@@ -5,12 +5,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ME, type Me } from '@/lib/api'
 import {
   addCounter,
+  advanceTurn,
   changeCounter,
   changeDamage,
   changeLife,
   changePoison,
+  changeTax,
   declareDeath,
-  loadGame,
+  loadGames,
   newGame,
   saveGame,
   setOut,
@@ -22,7 +24,7 @@ import {
   type SeatWho,
 } from '@/lib/game'
 import { CounterWindow } from '@/components/tile-windows'
-import { GameTable } from '@/pages/game-table'
+import { GameTable, HistoryWindow } from '@/pages/game-table'
 
 const seats: NewSeat[] = [
   {
@@ -30,7 +32,7 @@ const seats: NewSeat[] = [
     name: 'dana',
     colour: 'slate' as const,
     art: '/img/mpc/drive-one?w=600',
-    deck: { id: 7, name: 'Partner decks', commander: 'Urza and Lorthos' },
+    deck: { id: 7, name: 'Partner decks' },
     commanders: ['Urza, Lord High Artificer', 'Lorthos, the Tidemaker'],
   },
   {
@@ -48,11 +50,15 @@ const me: Me = {
   needs_code: false,
   must_change_password: false,
   must_set_totp: false,
+  id: 1,
   username: 'dana',
   is_admin: true,
   must_choose_name: false,
   look: null,
 }
+
+/** The user's id, as the stored games are kept by it. */
+const dana = 1
 
 /** A stand-in for localStorage, so the page never touches the real one. */
 function stubStorage(): void {
@@ -61,6 +67,10 @@ function stubStorage(): void {
     getItem: (k: string) => store.get(k) ?? null,
     setItem: (k: string, v: string) => void store.set(k, String(v)),
     removeItem: (k: string) => void store.delete(k),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size
+    },
   })
 }
 
@@ -69,13 +79,13 @@ function stubStorage(): void {
  * statistics, only no longer shown on the tile. */
 const started = (game: Game): Game => ({ ...game, playing: true, opening: null, active: 0, first: 0 })
 
-/** The table page at the device's stored game's address, with a Games page to land on when it
- * sends the user back. An address given stands in for it. */
+/** The table page at the device's newest stored game's address, with a Games page to land on when
+ * it sends the user back. An address given stands in for it. */
 function renderTable(address?: string): string {
   const client = new QueryClient()
   client.setQueryData(ME, me)
-  const stored = loadGame('dana')
-  const path = address ?? (stored !== null ? `/games/table/${stored.id}` : '/games/table/none')
+  const stored = loadGames(dana).at(-1) ?? null
+  const path = address ?? (stored !== null ? `/games/table/${stored.game.id}` : '/games/table/none')
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
@@ -93,7 +103,7 @@ describe('the table', () => {
 
   it('renders a panel per seat, with its name, life and tap labels', () => {
     stubStorage()
-    saveGame('dana', started(newGame('commander', 40, 'two-facing', seats)))
+    saveGame(dana, started(newGame('commander', 40, 'two-facing', seats)))
     const html = renderTable()
     expect(html).toContain('dana')
     expect(html).toContain('Bren')
@@ -116,13 +126,13 @@ describe('the table', () => {
 
   it('shows the seat art where there is one', () => {
     stubStorage()
-    saveGame('dana', started(newGame('commander', 40, 'two-facing', seats)))
+    saveGame(dana, started(newGame('commander', 40, 'two-facing', seats)))
     expect(renderTable()).toContain('/img/mpc/drive-one?w=600')
   })
 
   it('gives each tile a Profile settings button with the name beside it', () => {
     stubStorage()
-    saveGame('dana', started(newGame('commander', 40, 'two-facing', seats)))
+    saveGame(dana, started(newGame('commander', 40, 'two-facing', seats)))
     const html = renderTable()
     expect(html).toContain('aria-label="Player settings for dana"')
     expect(html).toContain('aria-label="Player settings for Bren"')
@@ -135,7 +145,7 @@ describe('the table', () => {
     game = changePoison(game, 1, 2)
     // Dana enables the tax herself: partners sit one badge each.
     game = addCounter(game, 0, 'tax')
-    saveGame('dana', game)
+    saveGame(dana, game)
     const html = renderTable()
     // A badge sits only where its player enabled a counter; Bren's poison counts its two.
     expect(html).toContain('aria-label="Poison for Bren, 2"')
@@ -152,7 +162,7 @@ describe('the table', () => {
     // Dana switches W and G on, in that order the seat keeps them in MANA_COLORS order.
     let game = started(newGame('commander', 40, 'two-facing', seats))
     game = setPool(setPool(game, 0, 'G', true), 0, 'W', true)
-    saveGame('dana', game)
+    saveGame(dana, game)
     const html = renderTable()
     // Each colour on is its own badge, faint at zero, naming its colour; the old single pool badge
     // is gone.
@@ -167,7 +177,7 @@ describe('the table', () => {
     stubStorage()
     let game = started(newGame('commander', 40, 'two-facing', seats))
     game = changeDamage(game, 1, 0, 0, 3)
-    saveGame('dana', game)
+    saveGame(dana, game)
     const html = renderTable()
     // Bren received 3 from dana's first commander, so his tile wears that badge, watching or not;
     // dana received none.
@@ -179,7 +189,7 @@ describe('the table', () => {
     stubStorage()
     let game = started(newGame('standard', 20, 'two-facing', seats))
     game = setWatch(game, 1, 0, 1, true)
-    saveGame('dana', game)
+    saveGame(dana, game)
     const html = renderTable()
     expect(html).toContain('aria-label="Lorthos for Bren, 0"')
     expect(html).not.toContain('aria-label="Urza for Bren, 0"')
@@ -187,12 +197,12 @@ describe('the table', () => {
 
   it('shows a disc for every commander across the table from the start of a commander game', () => {
     stubStorage()
-    saveGame('dana', started(newGame('commander', 40, 'two-facing', seats)))
+    saveGame(dana, started(newGame('commander', 40, 'two-facing', seats)))
     const html = renderTable()
     expect(html).toContain('aria-label="Urza for Bren, 0"')
     expect(html).toContain('aria-label="Lorthos for Bren, 0"')
     expect(html).toContain('aria-label="Bren\u2019s commander for dana, 0"')
-    saveGame('dana', started(newGame('standard', 20, 'two-facing', seats)))
+    saveGame(dana, started(newGame('standard', 20, 'two-facing', seats)))
     expect(renderTable()).not.toContain('commander for dana')
   })
 
@@ -226,10 +236,40 @@ describe('the table', () => {
     expect(html).not.toContain('Bren')
   })
 
+  it('offers a tax row\u2019s X only when every tax of the seat is 0', () => {
+    stubStorage()
+    // Dana leads with two commanders and carries tax: the partners sit one row each.
+    const game = addCounter(started(newGame('commander', 40, 'two-facing', seats)), 0, 'tax')
+    const window = (g: Game) =>
+      renderToStaticMarkup(
+        <CounterWindow
+          seat={g.seats[0]!}
+          seats={g.seats}
+          index={0}
+          palette={[]}
+          format="commander"
+          unseen={[]}
+          rotate={0}
+          hole={{ x: -999, y: -999, r: 30, w: 400, h: 300 }}
+          onClose={() => {}}
+          onCounter={() => {}}
+        />,
+      )
+    // With one partner's tax at 2, the other row at 0 stands a disabled minus: the X that would
+    // take the whole tax off, and with it the other's number, is not there.
+    const taxed = window(changeTax(game, 0, 0, 2))
+    expect(taxed).toContain('aria-label="Take one Tax: Lorthos, the Tidemaker away from dana" disabled')
+    expect(taxed).not.toContain('aria-label="Take Tax: Lorthos, the Tidemaker off the tile of dana"')
+    // With every tax at 0 the X stands on both rows.
+    const plain = window(game)
+    expect(plain).toContain('aria-label="Take Tax: Urza, Lord High Artificer off the tile of dana"')
+    expect(plain).toContain('aria-label="Take Tax: Lorthos, the Tidemaker off the tile of dana"')
+  })
+
   it('shows the turn only on the active tile, and no clock on any', () => {
     stubStorage()
     const game = started(newGame('commander', 40, 'two-facing', seats))
-    saveGame('dana', { ...game, seats: game.seats.map((s) => ({ ...s, time_ms: 760000 })) })
+    saveGame(dana, { ...game, seats: game.seats.map((s) => ({ ...s, time_ms: 760000 })) })
     const html = renderTable()
     // Seat 0 is the active one: its pill shows the turn; the kept time stays off the tile, and the
     // other tile shows no pill.
@@ -242,7 +282,7 @@ describe('the table', () => {
   it("edges every tile in its player's colour, and lights no edge as the table opens", () => {
     stubStorage()
     const game = started(newGame('commander', 40, 'two-facing', seats))
-    saveGame('dana', game)
+    saveGame(dana, game)
     const html = renderTable()
     expect((html.match(/data-line="player"/g) ?? []).length).toBe(2)
     // The turn the table opened on is not a turn that starts: a reload is quiet.
@@ -253,7 +293,7 @@ describe('the table', () => {
   it('shows the turn pill on the active tile, naming the seat in its label whatever its name', () => {
     stubStorage()
     const long = seats.map((s, i) => (i === 0 ? { ...s, name: 'Maximiliano' } : s))
-    saveGame('dana', started(newGame('commander', 40, 'two-facing', long)))
+    saveGame(dana, started(newGame('commander', 40, 'two-facing', long)))
     const html = renderTable()
     // The pill reads the turn, never the name; the aria-label keeps the name whole.
     expect(html).toContain('aria-label="Pass the turn, now turn 1 on Maximiliano"')
@@ -267,7 +307,7 @@ describe('the table', () => {
     // the tile the dead player holds, and the tile says Dead as always.
     game = changeLife(game, 1, -50)
     game = declareDeath(game, 1)
-    saveGame('dana', game)
+    saveGame(dana, game)
     const html = renderTable()
     expect(html).toContain('>Dead<')
     expect(html).toContain('Pass turn 1')
@@ -280,7 +320,7 @@ describe('the table', () => {
     game = changeLife(game, 0, -31)
     game = setOut(game, 1, true)
     game = { ...game, seats: game.seats.map((s, i) => (i === 1 ? { ...s, life: 4 } : s)) }
-    saveGame('dana', game)
+    saveGame(dana, game)
     const html = renderTable()
     // Dana is at 9 and in: the red wash, and a red edge in place of their colour. Bren is out at 4: grey.
     expect((html.match(/data-low/g) ?? []).length).toBe(1)
@@ -292,10 +332,10 @@ describe('the table', () => {
   it('turns every tile to read from the screen edge when the game chose a facing', () => {
     stubStorage()
     const game = started(newGame('commander', 40, 'two-facing', seats))
-    saveGame('dana', game)
+    saveGame(dana, game)
     // Without a facing, the top tile of the two-facing layout is turned 180.
     expect(renderTable()).toContain('rotate(180deg)')
-    saveGame('dana', { ...game, facing: 0 })
+    saveGame(dana, { ...game, facing: 0 })
     const html = renderTable()
     expect(html).toContain('rotate(0deg)')
     expect(html).not.toContain('rotate(180deg)')
@@ -305,7 +345,7 @@ describe('the table', () => {
   it('reads an unclaimed seat by its name alone, over its life', () => {
     stubStorage()
     const game = started(newGame('commander', 40, 'two-facing', unclaimedSeats(2, ['slate', 'crimson'])))
-    saveGame('dana', game)
+    saveGame(dana, game)
     const html = renderTable()
     // The "Claim" word is gone: an unclaimed tile reads just "Player 1", over its life, and the
     // gear button carries the settings label.
@@ -323,7 +363,7 @@ describe('the table', () => {
     // Dana is at -5 and in: her tile offers Declare death. Bren is at 40: no button for him.
     let game = started(newGame('commander', 40, 'two-facing', seats))
     game = changeLife(game, 0, -45)
-    saveGame('dana', game)
+    saveGame(dana, game)
     const html = renderTable()
     expect(html).toContain('>-5<')
     expect(html).toContain('aria-label="Declare dana dead"')
@@ -336,7 +376,7 @@ describe('the table', () => {
     let game = started(newGame('commander', 40, 'two-facing', seats))
     game = changeLife(game, 0, -45)
     game = declareDeath(game, 0)
-    saveGame('dana', game)
+    saveGame(dana, game)
     const html = renderTable()
     // Dana is out at -5: the Dead state with Revive, and no Declare death button left.
     expect(html).toContain('>Dead<')
@@ -352,7 +392,7 @@ describe('the table', () => {
     stubStorage()
     let game = started(newGame('commander', 40, 'two-facing', seats))
     game = setOut(game, 1, true)
-    saveGame('dana', game)
+    saveGame(dana, game)
     const html = renderTable()
     // Bren is out: his tile greys and says Dead, with a Revive that brings him back. His name
     // stays over the skull.
@@ -377,7 +417,7 @@ describe('the table', () => {
     stubStorage()
     let game = started(newGame('commander', 40, 'two-facing', seats))
     game = setOut(game, 1, true)
-    saveGame('dana', game)
+    saveGame(dana, game)
     const html = renderTable()
     // Bren is out, so dana is the one left and the table says she wins.
     expect(html).toContain('dana wins')
@@ -387,7 +427,7 @@ describe('the table', () => {
 
   it('shows no winner window while more than one seat is still in', () => {
     stubStorage()
-    saveGame('dana', started(newGame('commander', 40, 'two-facing', seats)))
+    saveGame(dana, started(newGame('commander', 40, 'two-facing', seats)))
     const html = renderTable()
     expect(html).not.toContain(' wins')
     expect(html).not.toContain('>Save game<')
@@ -397,7 +437,7 @@ describe('the table', () => {
   it('shows the opening\u2019s rolls while the game waits for the play button', () => {
     stubStorage()
     // A fresh game: the high roll has run, and the table waits for one tap on the play button.
-    saveGame('dana', newGame('commander', 40, 'two-facing', seats))
+    saveGame(dana, newGame('commander', 40, 'two-facing', seats))
     const html = renderTable()
     // The rolls show in place of the life: no tile shows 40, and no life buttons or halves. The
     // names stay, over the rolls.
@@ -420,10 +460,24 @@ describe('the table', () => {
 
   it('says why a seat is out, and nothing more than Dead for life', () => {
     stubStorage()
-    saveGame('dana', changePoison(started(newGame('commander', 40, 'two-facing', seats)), 1, 10))
+    saveGame(dana, changePoison(started(newGame('commander', 40, 'two-facing', seats)), 1, 10))
     expect(renderTable()).toContain('Ten poison')
-    saveGame('dana', changeDamage(started(newGame('commander', 40, 'two-facing', seats)), 1, 0, 0, 21))
+    saveGame(dana, changeDamage(started(newGame('commander', 40, 'two-facing', seats)), 1, 0, 0, 21))
     expect(renderTable()).toContain('21 from dana')
+  })
+
+  it('marks the very last event and says what Undo takes back', () => {
+    stubStorage()
+    const window = (g: Game) => renderToStaticMarkup(<HistoryWindow game={g} onUndo={() => {}} onClose={() => {}} />)
+    // A change last: its line wears the star, and the button says Undo last.
+    const changed = changeLife(started(newGame('commander', 40, 'two-facing', seats)), 1, -5)
+    const html = window(changed)
+    expect((html.match(/glint-star/g) ?? []).length).toBe(1)
+    expect(html).toContain('>Undo last<')
+    // A pass last: a turn is not a line, so no line has the star, and the button says the pass.
+    const turned = window(advanceTurn(changed))
+    expect(turned).not.toContain('glint-star')
+    expect(turned).toContain('>Undo pass turn<')
   })
 
   it('sends /games/table with no address to the device\u2019s working game, or to Games', () => {
@@ -431,7 +485,7 @@ describe('the table', () => {
     // Navigate renders nothing here; in the browser it sends the user to the stored game's
     // address at once, and to Games when there is none.
     expect(renderTable('/games/table')).toBe('')
-    saveGame('dana', started(newGame('commander', 40, 'two-facing', seats)))
+    saveGame(dana, started(newGame('commander', 40, 'two-facing', seats)))
     expect(renderTable('/games/table')).toBe('')
   })
 

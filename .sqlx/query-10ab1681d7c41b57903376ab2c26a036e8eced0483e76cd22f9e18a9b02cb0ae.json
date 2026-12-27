@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT old_pictures FROM decks WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "old_pictures",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "decks",
+            "name": "old_pictures"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "10ab1681d7c41b57903376ab2c26a036e8eced0483e76cd22f9e18a9b02cb0ae"
+}

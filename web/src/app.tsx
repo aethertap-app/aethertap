@@ -5,8 +5,10 @@ import { createBrowserRouter, NavLink, Navigate, Route, RouterProvider, Routes, 
 
 import { AppBehind, VersionLine } from '@/components/about'
 import { Logo, Loading, Wordmark } from '@/components/aethertap'
-import { OfflineTag, WaitingBar } from '@/components/app-parts'
+import { OfflineTag, WaitingBar, LeaveAsk } from '@/components/app-parts'
 import { Notice, Tip } from '@/components/layout'
+import { Support } from '@/components/support-window'
+import { UpdateNotice } from '@/components/update-notice'
 import { ToTop } from '@/components/to-top'
 import {
   Sidebar,
@@ -25,10 +27,11 @@ import {
 } from '@/components/ui/sidebar'
 import { ME, api, errorText, useSignOut, type Me } from '@/lib/api'
 import { useSettledDeck } from '@/lib/app-sync'
+import { useLeaveAsk } from '@/lib/app'
 import { wear } from '@/lib/look'
 import { sidebarStartsOpen } from '@/lib/nav'
 import { useSettings } from '@/lib/settings'
-import { useWaitingGames } from '@/lib/game'
+import { migrateStored, useWaitingGames } from '@/lib/game'
 import { cn } from '@/lib/utils'
 import { VERSION } from '@/lib/version'
 import { DeckPage } from '@/pages/deck'
@@ -83,14 +86,13 @@ export function App() {
   useEffect(() => {
     if (look) wear(look)
   }, [look])
-  if (me.isError)
-    return (
+  // A check that fails after the first keeps the page: only the first look can show an error.
+  if (!me.data)
+    return me.isError ? (
       <Centered>
         <Notice tone="bad">{errorText(me.error)}</Notice>
       </Centered>
-    )
-  if (!me.data)
-    return (
+    ) : (
       <Centered>
         <Loading label="Opening Aethertap" />
       </Centered>
@@ -99,20 +101,22 @@ export function App() {
   if (me.data.must_change_password) return <SetPassword />
   if (me.data.must_set_totp) return <SetUpTwoFactor />
   if (me.data.must_choose_name) return <ChooseName />
+  // The move of the old keys runs before any page reads the storage, once the signed-in user is
+  // known; a page that reloads on the table's own address would otherwise read before it.
+  if (me.data.id !== null && me.data.username !== null) migrateStored(me.data.id, me.data.username)
   return <SignedIn isAdmin={me.data.is_admin} />
 }
 
 /** First-run Setup belongs to the admin alone; a user never sees it, even before setup is done. */
 function SignedIn({ isAdmin }: { isAdmin: boolean }) {
   const settings = useSettings()
-  if (settings.isError)
-    return (
+  // A check that fails after the first keeps the page: only the first look can show an error.
+  if (!settings.data)
+    return settings.isError ? (
       <Centered>
         <Notice tone="bad">{errorText(settings.error)}</Notice>
       </Centered>
-    )
-  if (!settings.data)
-    return (
+    ) : (
       <Centered>
         <Loading label="Opening Aethertap" />
       </Centered>
@@ -260,6 +264,7 @@ function AppSidebar() {
   const folded = state === 'collapsed'
   const { pathname } = useLocation()
   const signOut = useSignOut()
+  const ask = useLeaveAsk(() => signOut.mutate())
   // A phone has the bar at its foot, and Settings holds the rest.
   if (isMobile) return null
   return (
@@ -314,22 +319,25 @@ function AppSidebar() {
         <SidebarFooter className="border-t border-line pb-[calc(0.5rem+var(--edge-bottom))]">
           <SidebarMenu>
             <SidebarMenuItem>
-              <SidebarMenuButton className={ENTRY} tooltip="Sign out" onClick={() => signOut.mutate()}>
+              <SidebarMenuButton className={ENTRY} tooltip="Sign out" onClick={ask.ask}>
                 <LogOut className="text-ink-faint" />
                 <span>Sign out</span>
               </SidebarMenuButton>
             </SidebarMenuItem>
           </SidebarMenu>
-          <p className="px-3 pb-1 text-xs text-ink-faint group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:text-center group-data-[collapsible=icon]:text-2xs">
+          <div className="-mr-1 flex items-center justify-between pl-3 text-xs text-ink-faint group-data-[collapsible=icon]:mr-0 group-data-[collapsible=icon]:flex-col-reverse group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:text-2xs">
             <span className="group-data-[collapsible=icon]:hidden">
               <VersionLine />
             </span>
             <span aria-hidden className="hidden group-data-[collapsible=icon]:inline">
               {VERSION}
             </span>
-          </p>
+            <UpdateNotice folded={state === 'collapsed'} />
+            <Support folded={state === 'collapsed'} />
+          </div>
         </SidebarFooter>
       </Sidebar>
+      <LeaveAsk ask={ask} />
     </>
   )
 }

@@ -1,40 +1,25 @@
-import { Heart, LogOut, type LucideIcon } from 'lucide-react'
-import { useState } from 'react'
+import { LogOut } from 'lucide-react'
 
-import { SupportWindow } from '@/components/support-window'
+import { LeaveAsk } from '@/components/app-parts'
 import { Card } from '@/components/ui/card'
 import { useSignOut } from '@/lib/api'
-import { SUPPORT_LINKS } from '@/lib/support'
+import { useLeaveAsk } from '@/lib/app'
 
-/** The foot of Settings: the way to support Aethertap, once there is one, and on a phone, which has no
- * sidebar, what the sidebar holds at its foot. */
+/** The foot of Settings on a phone, which has no sidebar to hold it. */
 export function AccountRows() {
   const signOut = useSignOut()
-  const [supporting, setSupporting] = useState(false)
+  const ask = useLeaveAsk(() => signOut.mutate())
   return (
-    <>
-      {SUPPORT_LINKS.length > 0 ? (
-        <Card className="gap-0 overflow-hidden bg-surface py-0 shadow-raised">
-          <Row icon={Heart} label="Support Aethertap" onClick={() => setSupporting(true)} />
-        </Card>
-      ) : null}
-      <Card className="gap-0 overflow-hidden bg-surface py-0 shadow-raised md:hidden">
-        <Row icon={LogOut} label="Sign out" onClick={() => signOut.mutate()} />
-      </Card>
-      {supporting ? <SupportWindow links={SUPPORT_LINKS} onClose={() => setSupporting(false)} /> : null}
-    </>
-  )
-}
-
-function Row({ icon: Icon, label, onClick }: { icon: LucideIcon; label: string; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="flex min-h-13 w-full items-center gap-3.5 px-4 text-left text-base text-ink outline-none hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-    >
-      <Icon aria-hidden className="size-4.5 shrink-0 text-ink-faint" />
-      {label}
-    </button>
+    <Card className="gap-0 overflow-hidden bg-surface py-0 shadow-raised md:hidden">
+      <button
+        type="button"
+        onClick={ask.ask}
+        className="flex min-h-13 w-full items-center gap-3.5 px-4 text-left text-base text-ink outline-none hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      >
+        <LogOut aria-hidden className="size-4.5 shrink-0 text-ink-faint" />
+        Sign out
+      </button>
+      <LeaveAsk ask={ask} />
+    </Card>
   )
 }

@@ -129,7 +129,7 @@ export function Segmented<T extends string>({
 }
 
 /** The page template every route uses: a header, sections, then Wizards' notice. On a phone it starts under the camera's
- * row, which only the header's title fills, and its end clears the bar at the foot and the home bar. */
+ * row, which stays empty, and its end clears the bar at the foot and the home bar. */
 export function Page({
   foot,
   children,
@@ -152,8 +152,7 @@ export function Page({
 }
 
 /** The icon and the title, then the controls used on every visit, the page's Options last. On a phone the
- * title stands in the camera's row, beside the camera, and the controls under it: Android keeps the
- * taps of that row for itself, so nothing to press may stand there. */
+ * title is larger, on a line of its own under the camera's row, and the controls stand under it. */
 export function PageHeader({
   title,
   icon: Icon,
@@ -166,30 +165,24 @@ export function PageHeader({
   icon: LucideIcon
   /** The page this one sits under, linked before the title. */
   parent?: { label: string; to: string }
-  /** A few words for the camera's row on a phone, for a title too long to stand there: the title and the
-   * way back then stand under them. */
+  /** A few words above the title on a phone, for a page whose title is long: the title then keeps its
+   * usual size and the way back stands in it. */
   brief?: string
   /** A line under the title, in line with its words. */
   under?: React.ReactNode
   children?: React.ReactNode
 }) {
   const groups = Children.toArray(children)
-  const beside =
-    'max-md:-mt-[max(0.75rem,var(--edge-top))] max-md:w-full max-md:max-w-[calc(var(--title-end)-1rem)] max-md:pl-[max(0px,calc(var(--title-start)-1rem))]'
   return (
     <header className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3 max-md:mb-3">
-      {brief ? (
-        <p className={cn(beside, 'flex h-[max(2.25rem,var(--edge-top))] items-center text-sm text-ink-dim md:hidden')}>
-          <span className="truncate">{brief}</span>
-        </p>
-      ) : null}
+      {brief ? <p className="mt-2 w-full truncate text-sm text-ink-dim md:hidden">{brief}</p> : null}
       <h1
         className={cn(
-          'flex min-w-0 grow items-center gap-2.5 text-xl font-semibold tracking-tight text-ink',
-          brief ? 'max-md:-mt-2 max-md:w-full' : cn(beside, 'max-md:h-[max(3.25rem,var(--edge-top))]'),
+          'flex min-w-0 grow items-center gap-2.5 text-xl font-semibold tracking-tight text-ink max-md:w-full',
+          brief ? 'max-md:-mt-2' : 'max-md:mt-1 max-md:min-h-11 max-md:gap-3 max-md:text-[1.625rem]',
         )}
       >
-        <Icon className={cn('size-5 shrink-0 text-ink-faint', brief && 'max-md:hidden')} />
+        <Icon className={cn('size-5 shrink-0 text-ink-faint', brief ? 'max-md:hidden' : 'max-md:size-6.5')} />
         {parent ? (
           <>
             <Link

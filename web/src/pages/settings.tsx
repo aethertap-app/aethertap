@@ -20,6 +20,8 @@ import { AccountRows } from '@/components/account-rows'
 import { ThisApp } from '@/components/app-parts'
 import { Loading } from '@/components/aethertap'
 import { Notice, Page, PageHeader } from '@/components/layout'
+import { Support } from '@/components/support-window'
+import { UpdateNotice } from '@/components/update-notice'
 import { Appearance } from '@/components/settings/appearance'
 import { Backups } from '@/components/settings/backups'
 import { Devices, Passkeys } from '@/components/settings/devices'
@@ -70,7 +72,8 @@ const ADMIN: Entry[] = [
   { value: 'roles', label: 'Roles', icon: Shield },
   { value: 'news', label: 'News', icon: Rss },
   { value: 'server', label: 'Server', icon: Server },
-  { value: 'backups', label: 'Backups', icon: Archive },
+  // Backups are on the web alone: the app cannot hand a file to the server as it is.
+  ...(inApp ? [] : [{ value: 'backups' as const, label: 'Backups', icon: Archive }]),
 ]
 
 export function SettingsPage() {
@@ -91,9 +94,11 @@ export function SettingsPage() {
         <>
           <Attributions />
           {/* The sidebar says it where there is one. */}
-          <p className="md:hidden">
+          <div className="flex flex-wrap items-center justify-center gap-x-0.5 md:hidden">
             <VersionLine />
-          </p>
+            <UpdateNotice />
+            <Support />
+          </div>
         </>
       }
     >

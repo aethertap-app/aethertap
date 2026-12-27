@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COALESCE(c.oracle_id, c.scryfall_id) AS \"have!: String\"\n           FROM deck_cards dc JOIN cards c ON c.scryfall_id = dc.scryfall_id\n           WHERE dc.deck_id = ? AND dc.board = 'tokens'",
+  "describe": {
+    "columns": [
+      {
+        "name": "have!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2b08a7340dfe19490a6bc3ac5113116b852a7b319ba6d6c881857c1e0225273e"
+}

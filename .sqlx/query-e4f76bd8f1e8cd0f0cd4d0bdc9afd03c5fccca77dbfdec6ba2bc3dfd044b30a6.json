@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO source_pauses (source, until) VALUES (?, ?)\n             ON CONFLICT (source) DO UPDATE SET until = MAX(until, excluded.until)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "e4f76bd8f1e8cd0f0cd4d0bdc9afd03c5fccca77dbfdec6ba2bc3dfd044b30a6"
+}

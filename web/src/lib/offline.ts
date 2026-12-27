@@ -4,8 +4,8 @@
  * wait, so the interface keeps its own optimistic answer for it. */
 
 import type { CardView, Deck, DeckCard, DeckSummary } from '@/lib/decks'
-import { BOARDS } from '@/lib/decks'
-import type { Print } from '@/lib/prints'
+import { BOARDS, leadArt } from '@/lib/decks'
+import { isToken, type Print } from '@/lib/prints'
 
 export interface Held {
   kind: 'deck' | 'print' | 'game'
@@ -30,6 +30,7 @@ const QUEUE = /^\/api\/print-queue\/(-?\d+)$/
 const DECKS = '/api/decks'
 const PRINTS = '/api/prints'
 const QUEUE_PATH = '/api/print-queue'
+const LIVE = '/api/games/live'
 
 /** A moment in ms goes to the Unix seconds the deck's `updated_at` keeps, as the server writes it. */
 const secondsOf = (at: number) => Math.floor(at / 1000)
@@ -40,11 +41,6 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 /** The count a deck's list entry shows: every copy but the maybeboard's and the tokens'. */
 const played = (cards: DeckCard[]) =>
   cards.filter((c) => c.board !== 'maybe' && c.board !== 'tokens').reduce((n, c) => n + c.quantity, 0)
-
-/** The address the printings picker reads: every printing of a card's oracle, itself included,
- * whichever dialog opened it. */
-const printingsPath = (oracleId: string, lang: string) =>
-  `/api/cards/search?${new URLSearchParams({ q: `oracleid:${oracleId} include:extras lang:${lang}`, prints: 'true' }).toString()}`
 
 function isDeck(v: unknown): v is Deck {
   return (
@@ -115,29 +111,9 @@ function namedList(v: unknown): Named[] | null {
   return list
 }
 
-/** A printing as the picker's answer holds it: enough of the card to wear and to name. */
-function isPrinting(v: unknown): v is CardView {
-  return (
-    isObject(v) &&
-    typeof v['id'] === 'string' &&
-    typeof v['set'] === 'string' &&
-    typeof v['collector_number'] === 'string'
-  )
-}
-
-/** The picked printing from the kept answer of the printings the picker read. */
-function printingCards(v: unknown): CardView[] | null {
-  if (!isObject(v) || !Array.isArray(v['cards'])) return null
-  const cards: CardView[] = []
-  for (const c of v['cards']) {
-    if (!isPrinting(c)) return null
-    cards.push(c)
-  }
-  return cards
-}
-
 /** The list entry takes what the deck now knows of it: its name, format, count, tags, art and the
- * moment it last changed. The author is the entry's own. */
+ * moment it last changed. The author is the entry's own. The art falls back to the lead card's, as
+ * the deck list itself does. */
 function follow(list: DeckSummary[], deck: Deck, at: number): DeckSummary[] {
   return list.map((d) =>
     d.id === deck.id
@@ -147,19 +123,34 @@ function follow(list: DeckSummary[], deck: Deck, at: number): DeckSummary[] {
           format: deck.format,
           cards: played(deck.cards),
           tags: [...deck.tags],
-          cover: deck.cover,
+          cover: deck.cover ?? leadArt(deck.cards),
           updated_at: secondsOf(at),
         }
       : d,
   )
 }
 
-/** The deck with one card changed and the moment the deck changed. */
+/** The key that says two rows hold the same card, as the server joins them: the card's oracle,
+ * and a token only its own id, for a token's printing counts. */
+const cardKey = (c: CardView) => (isToken(c) ? c.id : (c.oracle_id ?? c.id))
+
+/** The deck with one card changed and the moment the deck changed. A card that lands on the same
+ * card on the same board as another row joins that row and goes itself, as the server does: the
+ * kept answer must not hold two rows the server has joined into one. */
 function withCard(deck: Deck, cardId: number, change: Partial<DeckCard>, at: number): Deck {
+  const changed = deck.cards.map((c) => (c.id === cardId ? { ...c, ...change } : c))
+  const moved = changed.find((c) => c.id === cardId)
+  if (!moved) return { ...deck, updated_at: secondsOf(at), cards: changed }
+  const twin = changed.find(
+    (c) => c.id !== moved.id && c.board === moved.board && cardKey(c.card) === cardKey(moved.card),
+  )
+  if (!twin) return { ...deck, updated_at: secondsOf(at), cards: changed }
   return {
     ...deck,
     updated_at: secondsOf(at),
-    cards: deck.cards.map((c) => (c.id === cardId ? { ...c, ...change } : c)),
+    cards: changed
+      .filter((c) => c.id !== moved.id)
+      .map((c) => (c.id === twin.id ? { ...c, quantity: Math.min(c.quantity + moved.quantity, 999) } : c)),
   }
 }
 
@@ -264,8 +255,7 @@ export async function hold(
     return { kind: 'deck', about: before.name, detail: 'Deleted', edits, answer: { removed: true } }
   }
 
-  // One card of the deck: its copies, its board or its printing, each needing the card the deck
-  // holds today.
+  // One card of the deck: its copies or its board, each needing the card the deck holds today.
   if (cardMatch && change.method === 'PATCH') {
     const deckPath = `/api/decks/${cardMatch[1]}`
     const before = await read(deckPath)
@@ -273,19 +263,6 @@ export async function hold(
     if (!body) return null
     const row = before.cards.find((c) => c.id === Number(cardMatch[2]))
     if (!row) return null
-    if (typeof body['printing'] === 'string') {
-      const oracleId = row.card.oracle_id
-      if (oracleId === null) return null
-      // The picker reads English first, and the language the user turned to after.
-      let printing: CardView | undefined
-      for (const lang of new Set(['en', row.card.lang, 'any'])) {
-        printing ??= printingCards(await read(printingsPath(oracleId, lang)))?.find((p) => p.id === body['printing'])
-      }
-      if (!printing) return null
-      const deck = withCard(before, row.id, { card: printing }, at)
-      const set = printing.set.toUpperCase()
-      return deckHeld(deckPath, before.name, deck, `${row.card.name}, ${set} ${printing.collector_number}`)
-    }
     const board = BOARDS.find((b) => b.key === body['board'])
     if (board) {
       const deck = withCard(before, row.id, { board: board.key }, at)
@@ -379,14 +356,19 @@ export async function hold(
     }
   }
 
-  // A finished game: nothing is kept for it and the server answers nothing.
+  // A finished game: it is no longer among the live ones, or it would come back as one to resume.
+  // The server answers nothing.
   if (change.method === 'POST' && path === '/api/games') {
+    const id = body?.['device_id']
+    const edits: Record<string, unknown> = { [`${LIVE}/${String(id)}`]: null }
+    const live = await read(LIVE)
+    if (Array.isArray(live)) edits[LIVE] = live.filter((g) => !isObject(g) || g['device_id'] !== id)
     const seats = body && Array.isArray(body['seats']) ? body['seats'].length : 0
     return {
       kind: 'game',
       about: 'Finished game',
       detail: plural(seats, 'player', 'players'),
-      edits: {},
+      edits,
       answer: null,
     }
   }

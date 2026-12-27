@@ -2,7 +2,7 @@
  * itself it asks of the app here: reaching the user's server, keeping changes while it is out of
  * reach, the camera, Android's share list. In a browser there is no app and nothing here runs. */
 
-import { useSyncExternalStore } from 'react'
+import { useSyncExternalStore, useState } from 'react'
 
 interface Tauri {
   core: {
@@ -37,8 +37,6 @@ export interface ScreenEdges {
   top: number
   bottom: number
   keyboard: boolean
-  /** The camera cutout's left and right at the top of the screen, or null when there is none. */
-  hole: { left: number; right: number } | null
 }
 
 export interface AppState {
@@ -53,6 +51,9 @@ export interface AppState {
   settled: Record<string, number>
   /** Bytes of card pictures kept on the device. */
   pictures: number
+  /** The session ended while changes waited: the page forgets the last user and asks again who is
+   * signed in; an older app does not send it. */
+  ended?: boolean
   /** The choices of being told of waiting prints and games, and whether Android has
    * notifications off; an older app does not send them. */
   notices?: { prints: boolean; games: boolean; blocked: boolean }
@@ -101,19 +102,6 @@ export function writeEdges(edges: ScreenEdges | undefined): void {
   root.style.setProperty('--edge-bottom', `${edges.bottom}px`)
   if (edges.keyboard) root.setAttribute('data-keyboard', '')
   else root.removeAttribute('data-keyboard')
-  const hole = edges.hole
-  if (hole !== null && hole.left >= 160) {
-    // The hole sits right; a title fits beside it on the left.
-    root.style.setProperty('--title-start', '0px')
-    root.style.setProperty('--title-end', `${hole.left - 8}px`)
-  } else if (hole !== null) {
-    // The hole sits further left; a title fits beside it on the right.
-    root.style.setProperty('--title-start', `${hole.right + 8}px`)
-    root.style.setProperty('--title-end', '100vw')
-  } else {
-    root.style.setProperty('--title-start', '0px')
-    root.style.setProperty('--title-end', '100vw')
-  }
 }
 
 function take(next: AppState) {
@@ -158,6 +146,24 @@ export function onApp(heard: (now: AppState, before: AppState) => void): () => v
 
 export function useApp(): AppState {
   return useSyncExternalStore(onApp, appState, () => NOWHERE)
+}
+
+/** Before an action that forgets what the app kept: while changes wait, the window asks first; with
+ * none waiting, the action goes at once, as it does in a browser. */
+export function useLeaveAsk(leave: () => void) {
+  const { waiting } = useApp()
+  const [open, setOpen] = useState(false)
+  return {
+    open,
+    setOpen,
+    /** The trigger's tap: asks while changes wait, and goes at once when none do. */
+    ask: () => (waiting.length > 0 ? setOpen(true) : leave()),
+    /** What the window's button does: closes it and goes on. */
+    go: () => {
+      setOpen(false)
+      leave()
+    },
+  }
 }
 
 /** A short tap under the finger; nothing in a browser. */

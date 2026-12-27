@@ -19,8 +19,6 @@ pub struct Preset {
     id: i64,
     name: String,
     sheet: Sheet,
-    /// When a print last used it.
-    used_at: i64,
     /// The built-in layout: never saved over, renamed or deleted; a print using it keeps its
     /// layout as it is until a new preset is made from it.
     locked: bool,
@@ -78,10 +76,11 @@ pub async fn last_used(db: &SqlitePool, user_id: i64) -> AppResult<Option<(i64, 
 /// Marks a preset as the one the user used last. A preset another user owns is not the user's
 /// to mark, and answers as if it did not exist.
 pub async fn touch(db: &SqlitePool, user_id: i64, id: i64) -> AppResult<()> {
-    let at = now();
     let done = sqlx::query!(
-        "UPDATE presets SET used_at = ? WHERE id = ? AND (locked = 1 OR user_id = ?)",
-        at,
+        r#"UPDATE users SET last_preset_id = ?
+           WHERE id = ? AND EXISTS (SELECT 1 FROM presets WHERE id = ? AND (locked = 1 OR user_id = ?))"#,
+        id,
+        user_id,
         id,
         user_id
     )
@@ -90,13 +89,6 @@ pub async fn touch(db: &SqlitePool, user_id: i64, id: i64) -> AppResult<()> {
     if done.rows_affected() == 0 {
         return Err(AppError::NotFound);
     }
-    sqlx::query!(
-        "UPDATE users SET last_preset_id = ? WHERE id = ?",
-        id,
-        user_id
-    )
-    .execute(db)
-    .await?;
     Ok(())
 }
 
@@ -107,7 +99,7 @@ pub async fn list(
     axum::Extension(session): axum::Extension<Session>,
 ) -> AppResult<Json<Vec<Preset>>> {
     let rows = sqlx::query!(
-        r#"SELECT id AS "id!", name, sheet, used_at, locked AS "locked: bool" FROM presets
+        r#"SELECT id AS "id!", name, sheet, locked AS "locked: bool" FROM presets
            WHERE locked = 1 OR user_id = ? ORDER BY name COLLATE NOCASE"#,
         session.user_id
     )
@@ -121,7 +113,6 @@ pub async fn list(
             id: r.id,
             name: r.name,
             sheet,
-            used_at: r.used_at,
             locked: r.locked,
         });
     }

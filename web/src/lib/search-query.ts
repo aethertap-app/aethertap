@@ -93,3 +93,18 @@ export function toQuery(f: Filters): string {
   if (f.spoilers) parts.push('date>today', 'not:reprint')
   return parts.join(' ')
 }
+
+/** The sort the address takes when Spoilers is turned on and no sort is chosen yet: spoiled,
+ * newest first. Null when a sort is already chosen or Spoilers was already on. */
+export function spoilersSort(turningOn: boolean, wasOn: boolean, order: string): { order: string; dir: string } | null {
+  if (!turningOn || wasOn || order) return null
+  return { order: 'spoiled', dir: 'desc' }
+}
+
+/** What pressing Search with `words` sends to the address while it already holds `q`: the trimmed
+ * words, or null when they are the ones already there, so nothing in the address changes and the
+ * search is asked again instead. */
+export function searchPress(words: string, q: string): string | null {
+  const next = words.trim()
+  return next === q ? null : next
+}

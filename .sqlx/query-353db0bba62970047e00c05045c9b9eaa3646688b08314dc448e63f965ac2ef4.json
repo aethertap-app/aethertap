@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE OR IGNORE stories SET guid = url\n             WHERE feed_id = ? AND url = ? AND length(guid) <= 32 AND guid NOT GLOB '*[^0-9a-f]*'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "353db0bba62970047e00c05045c9b9eaa3646688b08314dc448e63f965ac2ef4"
+}

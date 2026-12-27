@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM outside_cache WHERE rowid IN (SELECT rowid FROM (SELECT rowid, SUM(OCTET_LENGTH(body)) OVER (ORDER BY expires_at DESC, rowid) AS total FROM outside_cache) WHERE total > ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "ebc32ba1bf205808fd9b2ede5ebb2cefa8b4fd3f4b2ddc2187f962e74906f3b2"
+}

@@ -32,11 +32,11 @@ const oneAway: Combo = {
 /** Card views for the names the test combos use. */
 const cards: CardView[] = [card({ name: 'Sol Ring' }), card({ name: 'Mox Jet' }), card({ name: 'Dark Ritual' })]
 
-function render(included: Combo[], almost: Combo[]) {
+function render(included: Combo[], almost: Combo[], more = false) {
   return renderToStaticMarkup(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
-        <ComboLists included={included} almost={almost} cards={cards} onAdd={() => Promise.resolve()} />
+        <ComboLists included={included} almost={almost} cards={cards} onAdd={() => Promise.resolve()} more={more} />
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -122,6 +122,15 @@ describe('ComboLists', () => {
     const html = render([], [])
     expect(html).toContain('No combos in your deck yet')
     expect(html).toContain('No combos one card away')
+  })
+
+  it('says there are more combos than shown when the answer holds more', () => {
+    const html = render([inDeck], [], true)
+    expect(html).toContain('There are more combos than shown here.')
+  })
+
+  it('says nothing of more when the answer holds no more', () => {
+    expect(render([inDeck], [])).not.toContain('There are more combos than shown here.')
   })
 })
 

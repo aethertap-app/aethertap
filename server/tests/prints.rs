@@ -2,6 +2,7 @@
 //! none. A card Scryfall holds no picture of, and that holds no MPC art, refuses the export by
 //! name. The test of art that cannot be downloaded lives in the unit tests of the names an export
 //! stops with.
+mod common;
 use std::net::SocketAddr;
 
 use aethertap::identity::CSRF_HEADER;
@@ -18,19 +19,19 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-const PASSWORD: &str = "correct horse battery";
-
 struct Instance {
     _dir: TempDir,
     state: AppState,
+    password: String,
 }
 impl Instance {
-    /// A fresh install whose admin account has `PASSWORD`.
+    /// A fresh install whose admin account has a random password.
     async fn new() -> Self {
         let dir = TempDir::new().unwrap();
         let state = aethertap::start(dir.path()).await.unwrap();
+        let password = common::password();
         let hash: PasswordHash = Argon2::default()
-            .hash_password(PASSWORD.as_bytes())
+            .hash_password(password.as_bytes())
             .unwrap();
         sqlx::query("UPDATE users SET password_hash = ?, must_change = ? WHERE id = 1")
             .bind(hash.to_string())
@@ -38,7 +39,11 @@ impl Instance {
             .execute(&state.db)
             .await
             .unwrap();
-        Self { _dir: dir, state }
+        Self {
+            _dir: dir,
+            state,
+            password,
+        }
     }
     fn router(&self) -> Router {
         http::app(self.state.clone())
@@ -48,7 +53,7 @@ impl Instance {
         self.router().oneshot(req).await.unwrap()
     }
     async fn sign_in(&self) -> String {
-        let body = format!(r#"{{"username":"admin","password":"{PASSWORD}"}}"#);
+        let body = format!(r#"{{"username":"admin","password":"{}"}}"#, self.password);
         let res = self
             .send(write(Method::POST, "/api/auth/sign-in", &body))
             .await;
@@ -59,7 +64,7 @@ impl Instance {
     /// mark belongs to its maker alone, so a test signs a second user in to keep the counts apart.
     async fn sign_in_second(&self) -> String {
         let hash: PasswordHash = Argon2::default()
-            .hash_password(PASSWORD.as_bytes())
+            .hash_password(self.password.as_bytes())
             .unwrap();
         sqlx::query(
             "INSERT INTO users (username, password_hash, must_change, created_at)
@@ -69,7 +74,7 @@ impl Instance {
         .execute(&self.state.db)
         .await
         .unwrap();
-        let body = format!(r#"{{"username":"second","password":"{PASSWORD}"}}"#);
+        let body = format!(r#"{{"username":"second","password":"{}"}}"#, self.password);
         let res = self
             .send(write(Method::POST, "/api/auth/sign-in", &body))
             .await;
@@ -1219,4 +1224,318 @@ async fn a_refused_print_goes_and_its_sender_sees_it() {
     assert_eq!(people[0]["state"], "waiting");
     let (_, list) = ask(&instance, &second, Method::GET, received, "").await;
     assert_eq!(list.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_change_from_an_older_page_is_refused_and_nothing_is_written() {
+    let instance = Instance::new().await;
+    let cookie = instance.sign_in().await;
+    let deck = instance.new_deck(&cookie, "Deck").await;
+    instance
+        .seed_card("opt", "Opt", &printing("opt", "Opt"))
+        .await;
+    instance.seed_deck_card(deck, "opt", 1).await;
+    let print = instance.make_print(&cookie, deck).await;
+    // The moment the page loaded the print at, and the cards it holds.
+    let view = get_print_ok(&instance, &cookie, print).await;
+    let at = view["updated_at"].as_i64().unwrap();
+    // Another device saves: the print holds other cards and moves on.
+    let other = {
+        let mut slots = view["slots"].as_array().unwrap().clone();
+        slots[0]["art"] = scan_art();
+        slots
+    };
+    sqlx::query("UPDATE prints SET slots = ?, updated_at = ? WHERE id = ?")
+        .bind(serde_json::to_string(&other).unwrap())
+        .bind(at + 60)
+        .bind(print)
+        .execute(&instance.state.db)
+        .await
+        .unwrap();
+    // The page's Save carries its own moment and the cards it loaded with.
+    let (status, answer) = ask(
+        &instance,
+        &cookie,
+        Method::PATCH,
+        &format!("/api/prints/{print}"),
+        &json!({ "slots": view["slots"], "sheet": view["sheet"], "updated_at": at }).to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        answer["error"],
+        "This print changed on another device. Reload it."
+    );
+    // Nothing is written: the print still holds the other device's cards and its newer moment.
+    let held: (String, i64) = sqlx::query_as("SELECT slots, updated_at FROM prints WHERE id = ?")
+        .bind(print)
+        .fetch_one(&instance.state.db)
+        .await
+        .unwrap();
+    assert_eq!(held.1, at + 60);
+    assert_eq!(held.0, serde_json::to_string(&other).unwrap());
+}
+
+#[tokio::test]
+async fn a_second_save_within_the_same_second_is_still_a_conflict() {
+    let instance = Instance::new().await;
+    let cookie = instance.sign_in().await;
+    let deck = instance.new_deck(&cookie, "Deck").await;
+    instance
+        .seed_card("opt", "Opt", &printing("opt", "Opt"))
+        .await;
+    instance.seed_deck_card(deck, "opt", 1).await;
+    let print = instance.make_print(&cookie, deck).await;
+    let view = get_print_ok(&instance, &cookie, print).await;
+    // The print last changed in this very second, or one the clock has not reached yet.
+    let at = view["updated_at"].as_i64().unwrap() + 5;
+    sqlx::query("UPDATE prints SET updated_at = ? WHERE id = ?")
+        .bind(at)
+        .bind(print)
+        .execute(&instance.state.db)
+        .await
+        .unwrap();
+    let mut slots = view["slots"].clone();
+    slots[0]["art"] = scan_art();
+    let path = format!("/api/prints/{print}");
+    let first = json!({ "slots": slots, "updated_at": at }).to_string();
+    let (status, saved) = ask(&instance, &cookie, Method::PATCH, &path, &first).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["updated_at"], json!(at + 1));
+    // Another page still knows only the moment before that save.
+    let second = json!({ "slots": view["slots"], "updated_at": at }).to_string();
+    let (status, _) = ask(&instance, &cookie, Method::PATCH, &path, &second).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn a_change_the_stored_print_already_holds_is_no_conflict() {
+    let instance = Instance::new().await;
+    let cookie = instance.sign_in().await;
+    let deck = instance.new_deck(&cookie, "Deck").await;
+    instance
+        .seed_card("opt", "Opt", &printing("opt", "Opt"))
+        .await;
+    instance.seed_deck_card(deck, "opt", 1).await;
+    let print = instance.make_print(&cookie, deck).await;
+    let view = get_print_ok(&instance, &cookie, print).await;
+    let at = view["updated_at"].as_i64().unwrap();
+    // The very change went in already and the print moved on: the app sends it again because the
+    // answer to it was lost.
+    let before: String = sqlx::query_scalar("SELECT slots FROM prints WHERE id = ?")
+        .bind(print)
+        .fetch_one(&instance.state.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE prints SET updated_at = ? WHERE id = ?")
+        .bind(at + 60)
+        .bind(print)
+        .execute(&instance.state.db)
+        .await
+        .unwrap();
+    let (status, answer) = ask(
+        &instance,
+        &cookie,
+        Method::PATCH,
+        &format!("/api/prints/{print}"),
+        &json!({
+            "slots": view["slots"],
+            "sheet": view["sheet"],
+            "updated_at": at
+        })
+        .to_string(),
+    )
+    .await;
+    // The stored print already holds what the change carries: it answers as for a save, and the
+    // cards stay as they are.
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer["id"], json!(print));
+    let held: String = sqlx::query_scalar("SELECT slots FROM prints WHERE id = ?")
+        .bind(print)
+        .fetch_one(&instance.state.db)
+        .await
+        .unwrap();
+    assert_eq!(held, before);
+}
+
+#[tokio::test]
+async fn a_change_without_the_moment_saves_as_it_always_did() {
+    let instance = Instance::new().await;
+    let cookie = instance.sign_in().await;
+    let deck = instance.new_deck(&cookie, "Deck").await;
+    instance
+        .seed_card("opt", "Opt", &printing("opt", "Opt"))
+        .await;
+    instance.seed_deck_card(deck, "opt", 1).await;
+    let print = instance.make_print(&cookie, deck).await;
+    let view = get_print_ok(&instance, &cookie, print).await;
+    let at = view["updated_at"].as_i64().unwrap();
+    // Another device moved the print on.
+    sqlx::query("UPDATE prints SET updated_at = ? WHERE id = ?")
+        .bind(at + 60)
+        .bind(print)
+        .execute(&instance.state.db)
+        .await
+        .unwrap();
+    // The change carries no moment: an older app's waiting change still arrives.
+    let mut changed = view["slots"].as_array().unwrap().clone();
+    changed[0]["art"] = scan_art();
+    let (status, answer) = ask(
+        &instance,
+        &cookie,
+        Method::PATCH,
+        &format!("/api/prints/{print}"),
+        &json!({ "slots": changed }).to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer["slots"][0]["art"], scan_art());
+}
+
+#[tokio::test]
+async fn a_rename_saves_even_when_the_print_moved_on() {
+    let instance = Instance::new().await;
+    let cookie = instance.sign_in().await;
+    let deck = instance.new_deck(&cookie, "Deck").await;
+    instance
+        .seed_card("opt", "Opt", &printing("opt", "Opt"))
+        .await;
+    instance.seed_deck_card(deck, "opt", 1).await;
+    let print = instance.make_print(&cookie, deck).await;
+    let view = get_print_ok(&instance, &cookie, print).await;
+    let at = view["updated_at"].as_i64().unwrap();
+    sqlx::query("UPDATE prints SET updated_at = ? WHERE id = ?")
+        .bind(at + 60)
+        .bind(print)
+        .execute(&instance.state.db)
+        .await
+        .unwrap();
+    // The name does not carry the moment.
+    let (status, answer) = ask(
+        &instance,
+        &cookie,
+        Method::PATCH,
+        &format!("/api/prints/{print}"),
+        &json!({ "name": "New name" }).to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer["name"], json!("New name"));
+}
+
+#[tokio::test]
+async fn a_preset_change_carries_the_moment_too() {
+    let instance = Instance::new().await;
+    let cookie = instance.sign_in().await;
+    let deck = instance.new_deck(&cookie, "Deck").await;
+    instance
+        .seed_card("opt", "Opt", &printing("opt", "Opt"))
+        .await;
+    instance.seed_deck_card(deck, "opt", 1).await;
+    let print = instance.make_print(&cookie, deck).await;
+    let view = get_print_ok(&instance, &cookie, print).await;
+    let at = view["updated_at"].as_i64().unwrap();
+    // A preset of the user's own.
+    let (status, list) = ask(
+        &instance,
+        &cookie,
+        Method::POST,
+        "/api/presets",
+        &json!({ "name": "Mine", "sheet": view["sheet"] }).to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let preset = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == json!("Mine"))
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    // Another device moved the print on.
+    sqlx::query("UPDATE prints SET updated_at = ? WHERE id = ?")
+        .bind(at + 60)
+        .bind(print)
+        .execute(&instance.state.db)
+        .await
+        .unwrap();
+    // The preset change carries the page's old moment: refused, the stored preset stands.
+    let (status, _) = ask(
+        &instance,
+        &cookie,
+        Method::PATCH,
+        &format!("/api/prints/{print}"),
+        &json!({ "preset_id": preset, "updated_at": at }).to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let held: Option<i64> = sqlx::query_scalar("SELECT preset_id FROM prints WHERE id = ?")
+        .bind(print)
+        .fetch_one(&instance.state.db)
+        .await
+        .unwrap();
+    assert_eq!(held, view["preset_id"].as_i64());
+}
+
+#[tokio::test]
+async fn the_cards_without_art_are_named_apart_by_semicolons() {
+    let instance = Instance::new().await;
+    let cookie = instance.sign_in().await;
+    let deck = instance.new_deck(&cookie, "Deck").await;
+    // Cards whose own names hold commas.
+    instance
+        .seed_card(
+            "krenko",
+            "Krenko, Mob Boss",
+            &json!({ "name": "Krenko, Mob Boss" }),
+        )
+        .await;
+    instance
+        .seed_card(
+            "grenzo",
+            "Grenzo, Havoc Raiser",
+            &json!({ "name": "Grenzo, Havoc Raiser" }),
+        )
+        .await;
+    instance.seed_deck_card(deck, "krenko", 1).await;
+    instance.seed_deck_card(deck, "grenzo", 1).await;
+    let print = instance.make_print(&cookie, deck).await;
+    let error = instance.export_refusal(&cookie, print).await;
+    // The commas stay in the names; the names are told apart by "; ".
+    assert_eq!(
+        error,
+        "No art to print for: Krenko, Mob Boss; Grenzo, Havoc Raiser"
+    );
+}
+
+#[tokio::test]
+async fn the_plan_gathers_the_cards_art_in_one_go() {
+    let instance = Instance::new().await;
+    let cookie = instance.sign_in().await;
+    let deck = instance.new_deck(&cookie, "Deck").await;
+    instance
+        .seed_card("sol-ring", "Sol Ring", &printing("sol-ring", "Sol Ring"))
+        .await;
+    instance
+        .seed_card("moko", "Twilight Moko", &printing("moko", "Twilight Moko"))
+        .await;
+    instance.seed_deck_card(deck, "sol-ring", 1).await;
+    instance.seed_deck_card(deck, "moko", 2).await;
+    let print = instance.make_print(&cookie, deck).await;
+    instance.scan_slots(print, Some("moko")).await;
+    let (status, plan) = ask(
+        &instance,
+        &cookie,
+        Method::GET,
+        &format!("/api/prints/{print}/export-plan"),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // Every card's art is there however many cards the print holds: each distinct picture once,
+    // in the order of their first slot.
+    assert_eq!(plan["slots"], json!([0, 1, 1]));
+    assert_eq!(plan["pieces"][0]["name"], json!("Sol Ring"));
+    assert_eq!(plan["pieces"][1]["name"], json!("Twilight Moko"));
 }

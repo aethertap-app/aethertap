@@ -1,13 +1,13 @@
 [package]
 name = "aethertap-app"
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 license = "AGPL-3.0-only"
 publish = false
 
 [lib]
 name = "aethertap_app"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["cdylib"]
 
 [build-dependencies]
 tauri-build = { version = "=2.8.1", default-features = false , features = [] }
@@ -15,7 +15,7 @@ tauri-build = { version = "=2.8.1", default-features = false , features = [] }
 [dependencies]
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
-tauri = { version = "=2.13.1", default-features = false, features = ["wry", "compression"] }
+tauri = { version = "=2.13.1", default-features = false, features = ["wry"] }
 
 [profile.release]
 codegen-units = 1

@@ -42,7 +42,7 @@ import {
   type DeckOrder,
   type DeckSummary,
 } from '@/lib/decks'
-import { usePrintQueue } from '@/lib/print-queue'
+import { PRINT_QUEUE, usePrintQueue } from '@/lib/print-queue'
 import { PRINTS, usePrints, type PrintSummary } from '@/lib/prints'
 import { cn } from '@/lib/utils'
 
@@ -99,6 +99,8 @@ export function DecksPage() {
     }
     await queryClient.invalidateQueries({ queryKey: DECKS })
     await queryClient.invalidateQueries({ queryKey: PRINTS })
+    // The deleted decks' prints leave the Print queue with them.
+    await queryClient.invalidateQueries({ queryKey: PRINT_QUEUE })
     if (failed.length) toast.error(`Not deleted: ${failed.join(', ')}`)
     else toast.success(`Deleted ${chosen.length} ${chosen.length === 1 ? 'deck' : 'decks'}`)
     stop()

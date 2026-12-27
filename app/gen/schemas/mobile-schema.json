@@ -123,10 +123,10 @@
       "description": "Permission identifier",
       "oneOf": [
         {
-          "description": "Default plugin permissions.\n#### This default permission set includes:\n\n- `allow-state`\n- `allow-connect`\n- `allow-disconnect`\n- `allow-call`\n- `allow-kept`\n- `allow-wait`\n- `allow-send`\n- `allow-savePicture`\n- `allow-sendPicture`\n- `allow-sendText`\n- `allow-haptic`\n- `allow-look`\n- `allow-table`\n- `allow-clearPictures`\n- `allow-open`\n- `allow-notices`\n- `allow-noticeSettings`\n- `allow-register-listener`\n- `allow-remove-listener`",
+          "description": "Default plugin permissions.\n#### This default permission set includes:\n\n- `allow-state`\n- `allow-connect`\n- `allow-disconnect`\n- `allow-call`\n- `allow-kept`\n- `allow-wait`\n- `allow-savePicture`\n- `allow-sendPicture`\n- `allow-sendText`\n- `allow-haptic`\n- `allow-look`\n- `allow-table`\n- `allow-clearPictures`\n- `allow-open`\n- `allow-notices`\n- `allow-noticeSettings`\n- `allow-register-listener`\n- `allow-remove-listener`",
           "type": "string",
           "const": "bridge:default",
-          "markdownDescription": "Default plugin permissions.\n#### This default permission set includes:\n\n- `allow-state`\n- `allow-connect`\n- `allow-disconnect`\n- `allow-call`\n- `allow-kept`\n- `allow-wait`\n- `allow-send`\n- `allow-savePicture`\n- `allow-sendPicture`\n- `allow-sendText`\n- `allow-haptic`\n- `allow-look`\n- `allow-table`\n- `allow-clearPictures`\n- `allow-open`\n- `allow-notices`\n- `allow-noticeSettings`\n- `allow-register-listener`\n- `allow-remove-listener`"
+          "markdownDescription": "Default plugin permissions.\n#### This default permission set includes:\n\n- `allow-state`\n- `allow-connect`\n- `allow-disconnect`\n- `allow-call`\n- `allow-kept`\n- `allow-wait`\n- `allow-savePicture`\n- `allow-sendPicture`\n- `allow-sendText`\n- `allow-haptic`\n- `allow-look`\n- `allow-table`\n- `allow-clearPictures`\n- `allow-open`\n- `allow-notices`\n- `allow-noticeSettings`\n- `allow-register-listener`\n- `allow-remove-listener`"
         },
         {
           "description": "Enables the call command without any pre-configured scope.",
@@ -205,12 +205,6 @@
           "type": "string",
           "const": "bridge:allow-savePicture",
           "markdownDescription": "Enables the savePicture command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the send command without any pre-configured scope.",
-          "type": "string",
-          "const": "bridge:allow-send",
-          "markdownDescription": "Enables the send command without any pre-configured scope."
         },
         {
           "description": "Enables the sendPicture command without any pre-configured scope.",
@@ -319,12 +313,6 @@
           "type": "string",
           "const": "bridge:deny-savePicture",
           "markdownDescription": "Denies the savePicture command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the send command without any pre-configured scope.",
-          "type": "string",
-          "const": "bridge:deny-send",
-          "markdownDescription": "Denies the send command without any pre-configured scope."
         },
         {
           "description": "Denies the sendPicture command without any pre-configured scope.",

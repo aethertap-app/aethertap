@@ -266,30 +266,22 @@ pub async fn start(
         .auth
         .confirm_password(&state.db, peer.ip(), session.user_id, body.password)
         .await?;
+    // The user handle is a UUID made once, from 16 random bytes, and kept for later ceremonies.
+    // One statement makes it and keeps it: two first passkeys started at the same moment come
+    // back with the same handle, so neither key is left that can never sign in.
+    let mut bytes = [0u8; 16];
+    rand::fill(&mut bytes);
     let row = sqlx::query!(
-        "SELECT username, webauthn_id FROM users WHERE id = ?",
+        "UPDATE users SET webauthn_id = COALESCE(webauthn_id, ?) WHERE id = ?
+         RETURNING username, webauthn_id",
+        Uuid::from_bytes(bytes).to_string(),
         session.user_id
     )
     .fetch_optional(&state.db)
     .await?
     .ok_or(AppError::Unauthorized)?;
-    // The user handle is a UUID made once, from 16 random bytes, and kept for later ceremonies.
-    let handle = if let Some(stored) = row.webauthn_id {
-        Uuid::parse_str(&stored)
-            .map_err(|_| AppError::Internal("stored webauthn id is not a uuid".to_owned()))?
-    } else {
-        let mut bytes = [0u8; 16];
-        rand::fill(&mut bytes);
-        let handle = Uuid::from_bytes(bytes);
-        sqlx::query!(
-            "UPDATE users SET webauthn_id = ? WHERE id = ?",
-            handle.to_string(),
-            session.user_id
-        )
-        .execute(&state.db)
-        .await?;
-        handle
-    };
+    let handle = Uuid::parse_str(row.webauthn_id.as_deref().unwrap_or_default())
+        .map_err(|_| AppError::Internal("stored webauthn id is not a uuid".to_owned()))?;
     // Never re-issue a credential the user already has.
     let existing = sqlx::query_scalar!(
         "SELECT credential FROM passkeys WHERE user_id = ?",
@@ -328,7 +320,8 @@ pub async fn start(
 pub struct FinishBody {
     ceremony: String,
     /// The browser's `PublicKeyCredential.toJSON()` for the registration.
-    credential: Value,
+    #[schema(value_type = Object)]
+    credential: RegisterPublicKeyCredential,
 }
 
 /// Finishes adding a passkey and stores it for this user and rp id.
@@ -344,10 +337,8 @@ pub async fn finish(
         .ceremonies
         .take_registration_for(&body.ceremony, session.user_id, &rp_id)
         .ok_or_else(|| AppError::bad("That registration is gone"))?;
-    let credential: RegisterPublicKeyCredential = serde_json::from_value(body.credential)
-        .map_err(|_| AppError::bad("That credential is not right"))?;
     let passkey = webauthn
-        .finish_passkey_registration(&credential, &registration)
+        .finish_passkey_registration(&body.credential, &registration)
         .map_err(|_| AppError::bad("That passkey did not complete"))?;
     let credential =
         serde_json::to_string(&passkey).map_err(|e| AppError::Internal(format!("passkey: {e}")))?;
@@ -420,12 +411,27 @@ pub async fn sign_in_start(
 pub struct SignInFinishBody {
     ceremony: String,
     /// The browser's `PublicKeyCredential.toJSON()` for the authentication.
-    credential: Value,
+    #[schema(value_type = Object)]
+    credential: Answered,
 }
 
+/// The browser's answer, read as the request arrives. A malformed one still reaches the handler,
+/// so it is counted and refused in the same words as every other failure.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Answered {
+    Right(Box<PublicKeyCredential>),
+    Malformed(serde::de::IgnoredAny),
+}
+
+/// The refusal every failure of a passkey sign in gives, the same words each time: a key that no
+/// longer works, a reset one, a spent ceremony and a malformed answer all say this, so the page
+/// it is shown on learns the key must be answered with a password.
+const REFUSED: &str = "That passkey does not work here";
+
 /// Finishes a passkey sign-in: the user handle names the user, their passkeys for this rp id are
-/// tried, and a good one starts a session. A passkey skips two factor. Any failure reads as the
-/// wrong password, and every attempt is counted before anything is checked.
+/// tried, and a good one starts a session. A passkey skips two factor. Every failure reads as
+/// [`REFUSED`], and every attempt is counted before anything is checked.
 #[utoipa::path(post, path = "/api/auth/passkey/sign-in/finish", request_body = SignInFinishBody, responses((status = OK, body = auth::Me)))]
 pub async fn sign_in_finish(
     State(state): State<AppState>,
@@ -437,18 +443,16 @@ pub async fn sign_in_finish(
     state.auth.admit(ip, None)?;
     let (rp_id, webauthn) = relying_party(&headers)?;
     let Some(ceremony) = state.ceremonies.take_sign_in(&body.ceremony) else {
-        return Err(AppError::Unauthorized);
+        return Err(AppError::SignInRefused(REFUSED));
     };
-    let Ok(credential) = serde_json::from_value::<PublicKeyCredential>(body.credential) else {
-        return Err(AppError::Unauthorized);
+    let Answered::Right(credential) = body.credential else {
+        return Err(AppError::SignInRefused(REFUSED));
     };
     let Ok((handle, cred_id)) = webauthn.identify_discoverable_authentication(&credential) else {
-        return Err(AppError::Unauthorized);
+        return Err(AppError::SignInRefused(REFUSED));
     };
     let user = sqlx::query!(
-        r#"SELECT u.id, u.username, u.look, u.must_change AS "must_change: bool",
-                  u.role_id = 1 AS "is_admin: bool",
-                  (u.id = 1 AND u.name_confirmed = 0) AS "must_choose_name: bool"
+        r#"SELECT u.id, u.username, u.password_hash, u.must_change AS "must_change: bool"
            FROM users u
            WHERE u.webauthn_id = ?"#,
         handle.to_string()
@@ -456,11 +460,11 @@ pub async fn sign_in_finish(
     .fetch_optional(&state.db)
     .await?;
     let Some(user) = user else {
-        return Err(AppError::Unauthorized);
+        return Err(AppError::SignInRefused(REFUSED));
     };
     // A one-time password user has no passkeys (a reset clears them) and may not sign in with one.
     if user.must_change {
-        return Err(AppError::Unauthorized);
+        return Err(AppError::SignInRefused(REFUSED));
     }
     // Only this user's passkeys made on this rp id, and only the one the browser used.
     let rows = sqlx::query!(
@@ -482,12 +486,12 @@ pub async fn sign_in_finish(
         }
     }
     let Some(mut passkey) = passkey else {
-        return Err(AppError::Unauthorized);
+        return Err(AppError::SignInRefused(REFUSED));
     };
     let Ok(result) =
         webauthn.finish_discoverable_authentication_v2(&credential, ceremony, &passkey)
     else {
-        return Err(AppError::Unauthorized);
+        return Err(AppError::SignInRefused(REFUSED));
     };
     passkey.update_credential(&result);
     let credential =
@@ -501,15 +505,87 @@ pub async fn sign_in_finish(
     .execute(&state.db)
     .await?;
     state.auth.clear(ip, Some(&user.username));
-    let (cookie, hold) = auth::start_session(&state.db, user.id, &headers, None).await?;
-    let mut response = Json(auth::signed_in(
-        user.username,
-        user.is_admin,
-        user.must_choose_name,
-        auth::stored_look(&user.look)?,
-        hold,
-    ))
-    .into_response();
+    // The session starts only over the hash the user row carried, so a password changed or
+    // reset meanwhile ends this sign in.
+    let (cookie, hold) =
+        auth::start_session(&state.db, user.id, &headers, None, &user.password_hash).await?;
+    let mut response = Json(auth::claimed_me(&state.db, user.id, hold).await?).into_response();
     response.headers_mut().insert(header::SET_COOKIE, cookie);
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_browsers_answer_is_read_and_a_malformed_one_still_arrives() {
+        let read = |credential: Value| {
+            serde_json::from_value::<SignInFinishBody>(
+                serde_json::json!({ "ceremony": "c", "credential": credential }),
+            )
+            .unwrap()
+            .credential
+        };
+        let answer = serde_json::json!({
+            "id": "AQID", "rawId": "AQID", "type": "public-key",
+            "authenticatorAttachment": "platform", "clientExtensionResults": {},
+            "response": {
+                "authenticatorData": "BAUG", "clientDataJSON": "BwgJ",
+                "signature": "CgsM", "userHandle": "DQ4P"
+            }
+        });
+        let Answered::Right(credential) = read(answer) else {
+            panic!("a browser's answer reads as malformed");
+        };
+        assert_eq!(credential.raw_id, [1, 2, 3]);
+        assert_eq!(credential.get_user_unique_id(), Some(&[13, 14, 15][..]));
+        assert!(matches!(
+            read(serde_json::json!({})),
+            Answered::Malformed(_)
+        ));
+        assert!(matches!(read(Value::Null), Answered::Malformed(_)));
+    }
+
+    #[tokio::test]
+    async fn the_first_passkey_id_is_made_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(dir.path()).await.unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, must_change, created_at)
+             VALUES (1, 'admin', 'x', 1, 1)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        // Two first passkeys started at the same moment: the statement makes the id when there
+        // is none and keeps the one that stands, so both come back with the same handle and
+        // neither key is left that can never sign in.
+        let mut a = [0u8; 16];
+        rand::fill(&mut a);
+        let mut b = [0u8; 16];
+        rand::fill(&mut b);
+        let query = "UPDATE users SET webauthn_id = COALESCE(webauthn_id, ?) WHERE id = ?
+                     RETURNING username, webauthn_id";
+        let first: (String, Option<String>) = sqlx::query_as(query)
+            .bind(Uuid::from_bytes(a).to_string())
+            .bind(1)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let second: (String, Option<String>) = sqlx::query_as(query)
+            .bind(Uuid::from_bytes(b).to_string())
+            .bind(1)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(first, second);
+        // And the handle is a uuid the user row keeps.
+        let stored: String = sqlx::query_scalar("SELECT webauthn_id FROM users WHERE id = 1")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(stored, first.1.clone().unwrap());
+        assert!(Uuid::parse_str(&stored).is_ok());
+    }
 }

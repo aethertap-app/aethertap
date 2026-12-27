@@ -14,10 +14,13 @@ import {
   RotateCcw,
   SkipForward,
   Sun,
+  Volume2,
+  VolumeX,
   X,
   type LucideIcon,
 } from 'lucide-react'
 import { Navigate, useParams } from 'react-router'
+import { toast } from 'sonner'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -31,17 +34,20 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { HubMark, Loading } from '@/components/aethertap'
+import { EndGame } from '@/components/end-game'
 import { TableSeats } from '@/components/table-seats'
 import { WindowHeader } from '@/components/ui/window-header'
 import { inApp, tap } from '@/lib/app'
-import { api, errorText, useMe } from '@/lib/api'
+import { ApiError, api, errorText, useMe } from '@/lib/api'
 import {
   advanceTurn,
   clearGame,
   finishedGame,
+  keepGame,
   loadGame,
+  loadGames,
+  loadStored,
   pauseTurn,
-  pushUnsent,
   readGame,
   resumeTurn,
   rollDie,
@@ -49,11 +55,13 @@ import {
   saveGame,
   startGame,
   tableLayout,
+  takeGame,
   undoLast,
-  waitsForRetry,
   winnerSeat,
   type Game,
+  type StoredGame,
 } from '@/lib/game'
+import { clockThenAsk, sendFinished, setTableGame, takesAnswer, takenClock } from '@/lib/game-sync'
 import {
   coinFlip,
   eventWords,
@@ -68,9 +76,10 @@ import {
 } from '@/lib/game-table'
 import { useLeaveTable } from '@/lib/leave-table'
 import { useLifeStarts } from '@/lib/life-starts'
-import { LiveSender, deviceCopy, useLiveGames } from '@/lib/live-games'
+import { LiveSender, useLiveList } from '@/lib/live-games'
 import { holdDark } from '@/lib/look'
 import { colourHex, seatPalette } from '@/lib/players'
+import { playTurn, setSoundOn, soundOn } from '@/lib/turn-sound'
 import { cn } from '@/lib/utils'
 import { windowTitleClass } from '@/lib/window'
 
@@ -126,15 +135,23 @@ export function GameTable() {
   const me = useMe()
   const { id } = useParams<{ id?: string }>()
   useLayoutEffect(holdDark, [])
-  const username = me.data?.username ?? ''
-  // The game stored for this user, read once as the page opens.
-  const [stored] = useState<Game | null>(() => {
-    const u = me.data?.username
-    return u ? loadGame(u) : null
+  const userId = me.data?.id ?? null
+  // The newest game stored for this user, read once as the page opens, for the address with no
+  // game in it.
+  const [stored] = useState<StoredGame | null>(() => {
+    const u = me.data?.id
+    if (u === null || u === undefined) return null
+    return loadGames(u).reduce<StoredGame | null>(
+      (newest, e) => (newest === null || e.changed > newest.changed ? e : newest),
+      null,
+    )
   })
-  // The game shown at this address: the device's working copy when it is this game, and filled
-  // from the server below when it is not.
-  const [game, setGame] = useState<Game | null>(() => (stored !== null && stored.id === id ? stored : null))
+  // The game shown at this address: the device's stored copy when it is this game, opened at once,
+  // and filled from the server below when it is not.
+  const [game, setGame] = useState<Game | null>(() => {
+    const u = me.data?.id
+    return u === null || u === undefined || id === undefined ? null : loadGame(u, id)
+  })
   // The opening's rolls count up the first time the opening shows in this tab, never on a reload:
   // the tab's session storage remembers the opening it has already counted. Read once per table
   // mount, so the value is stable from the first render; the effect below marks it counted.
@@ -148,12 +165,14 @@ export function GameTable() {
   })
   // Set when the server says no game goes on at this address.
   const [missing, setMissing] = useState(false)
+  // The words of the last fetch that went wrong with anything but a 404: shown while no game is
+  // on screen, and the fetch is tried again every five seconds.
+  const [fetchNote, setFetchNote] = useState<string | null>(null)
   // Set when a send answers 410: the game was closed on another device, the working copy is
   // dropped, and the table says so.
   const [closedElsewhere, setClosedElsewhere] = useState(false)
-  // The live summaries, so the device's copy and the server's can be told apart by which changed
-  // last.
-  const live = useLiveGames()
+  // The server's live list alone, for the table to tell the server's game and the device's apart.
+  const live = useLiveList()
   // The address the server's copy was fetched for, so it is fetched once per address.
   const fetched = useRef<string | null>(null)
   // The latest game, so the hold repeat and the menu act on the game as it is now, not as it was
@@ -171,6 +190,13 @@ export function GameTable() {
   const [winnerHidden, setWinnerHidden] = useState(false)
   // A refusal from the server when saving, shown in the window with the game kept.
   const [saveError, setSaveError] = useState<string | null>(null)
+  // While the finished game is being saved, a second tap is ignored and both Save buttons wait.
+  const savingRef = useRef(false)
+  const [saving, setSaving] = useState(false)
+  // The server gave no answer to the finished game, which now waits on this device: the End game
+  // window says so, and every way out of it leaves the table.
+  const [kept, setKept] = useState(false)
+  const leave = useLeaveTable()
   // The sender that keeps the game going on the server, and the refusal that stopped it, shown as
   // one faint line on the table's menu.
   const senderRef = useRef<LiveSender | null>(null)
@@ -192,86 +218,174 @@ export function GameTable() {
     () => !inApp && typeof document !== 'undefined' && typeof document.documentElement.requestFullscreen === 'function',
   )
 
-  // The copy shown at this address: the device's working game when it is this game and the server
-  // holds nothing newer, else the server's, fetched from the address and kept as the working game.
-  // A reload never waits on the server while the device holds this game.
-  useEffect(() => {
-    if (id === undefined || username === '') return
-    const summary = (live.data ?? []).find((g) => g.device_id === id) ?? null
-    const mine = deviceCopy(stored, id, summary)
-    if (mine !== null) {
-      if (gameRef.current === null) {
-        gameRef.current = mine
-        setGame(mine)
+  /** Asks the server for the game at this address and takes it in place of the device's copy by
+   * the rules of taking: an ask only while the copy is still sent, a tap made while the ask ran
+   * leaving the answer; a 409 takes the server's game over unsent changes too. Only one ask runs
+   * at a time. With `conflict`, the table says the game went on on another device. A 409 whose
+   * ask did not run or got no answer sends the game back to the sender, so the server says 409
+   * again and the ask runs. */
+  const askingRef = useRef(false)
+  /** Pushes the game as it is to the sender: a 409 whose ask did not run or got no answer leaves
+   * the state that lost out of the sender, and sending it again makes the server say 409 again. */
+  const backToSender = useCallback(() => {
+    const current = gameRef.current
+    if (current !== null) senderRef.current?.push(current)
+  }, [])
+  const askServer = useCallback(
+    async (conflict: boolean) => {
+      if (id === undefined || userId === null) return
+      if (askingRef.current) {
+        // The ask did not run: a 409 dropped here would leave nothing asking until the next tap.
+        if (conflict) backToSender()
+        return
       }
-      // The server's first answer decides once. Later ones carry this table's own sends, which look
-      // newer than the copy it opened with, and taking them would undo the last taps.
-      if (live.data !== undefined) fetched.current = id
-      return
-    }
-    if (fetched.current === id) return
+      askingRef.current = true
+      try {
+        const full = readGame(await api<unknown>(`/api/games/live/${id}`))
+        if (full === null) return
+        if (!takesAnswer(full, loadStored(userId, id), conflict)) return
+        // The clock: readGame stops it, and this table's id has not changed, so on an open,
+        // visible table that is playing it starts here again.
+        const clocked = takenClock(full, typeof document !== 'undefined' && document.visibilityState === 'visible')
+        takeGame(userId, clocked, clocked.updated_at ?? null)
+        gameRef.current = clocked
+        setGame(clocked)
+        if (conflict) toast('This game went on on another device')
+      } catch {
+        // No answer: the copy stays. A 409 whose ask got no answer leaves the state that lost
+        // out of the sender too: the game as it is goes back to it, and the server says 409 again.
+        if (conflict) backToSender()
+      } finally {
+        askingRef.current = false
+      }
+    },
+    [id, userId, backToSender],
+  )
+
+  /** Fetches the server's game at this address for the open table, when the device holds no copy
+   * of it: "This game is no longer going on" only on a 404; on anything else, the error's own
+   * words, and the fetch is tried again every five seconds. */
+  const fetchServerGame = useCallback(async () => {
+    if (id === undefined || userId === null) return
     fetched.current = id
     // What is on screen when the fetch starts, or null while nothing is. A game that moved on
     // while the fetch ran is newer than anything it brings, and stays the one shown; the fetch is
     // not cancelled when the effect runs again, or a late answer to the list would leave the page
     // on its loading mark for good.
     const shown = gameRef.current
-    void (async () => {
-      try {
-        const full = readGame(await api<unknown>(`/api/games/live/${id}`))
-        if (full === null) {
-          if (gameRef.current === null) setMissing(true)
-          return
-        }
-        if (gameRef.current !== shown) return
-        saveGame(username, full)
-        gameRef.current = full
-        setGame(full)
-      } catch {
-        // No answer: the line for a game that is gone shows when nothing else is on screen.
+    try {
+      const full = readGame(await api<unknown>(`/api/games/live/${id}`))
+      if (full === null) {
         if (gameRef.current === null) setMissing(true)
+        return
       }
-    })()
-  }, [id, username, stored, live.data])
+      if (gameRef.current !== shown) return
+      const clocked = takenClock(full, typeof document !== 'undefined' && document.visibilityState === 'visible')
+      takeGame(userId, clocked, clocked.updated_at ?? null)
+      gameRef.current = clocked
+      setGame(clocked)
+      setFetchNote(null)
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        if (gameRef.current === null) setMissing(true)
+      } else if (gameRef.current === null) {
+        setFetchNote(errorText(error))
+      }
+    }
+  }, [id, userId])
 
-  // The game is kept on the server from the moment it opens: a sender made once, sent on opening
-  // and after every change, and dropped when the table closes. A 410 answers it: the game was
-  // closed on another device, the working copy goes, and the table says so.
+  // The copy shown at this address: the device's stored copy when it is this game, opened at once;
+  // the server's, fetched, when there is none. A copy that is sent asks the server for the game
+  // itself, whatever the list says; a copy with unsent changes is not taken from the server: it
+  // sends them, and the server decides.
+  useEffect(() => {
+    if (id === undefined || userId === null) return
+    const entry = loadStored(userId, id)
+    if (entry !== null) {
+      if (gameRef.current === null) {
+        gameRef.current = entry.game
+        setGame(entry.game)
+      }
+      // The ask runs on its own turn, off the effect's.
+      if (entry.sent) void (async () => askServer(false))()
+      return
+    }
+    if (fetched.current === id) return
+    void fetchServerGame()
+  }, [id, userId, askServer, fetchServerGame])
+
+  // While the table is open, a list that shows a newer updated_at than the copy's base also makes
+  // it ask, every time the list is read, with only one ask running at a time.
+  useEffect(() => {
+    if (id === undefined || userId === null || live.dataUpdatedAt === 0) return
+    const entry = loadStored(userId, id)
+    if (entry === null || !entry.sent) return
+    const summary = (live.data ?? []).find((g) => g.device_id === id) ?? null
+    // The ask runs on its own turn, off the effect's.
+    if (summary !== null && summary.updated_at > (entry.base ?? -1)) void (async () => askServer(false))()
+  }, [id, userId, live.data, live.dataUpdatedAt, askServer])
+
+  // While the fetch goes wrong with anything but a 404, it is tried again every five seconds.
+  useEffect(() => {
+    if (fetchNote === null) return
+    const timer = setInterval(() => void fetchServerGame(), 5000)
+    return () => clearInterval(timer)
+  }, [fetchNote, fetchServerGame])
+
+  // The game whose table is open: the pass over all the games leaves it to this table and its
+  // sender.
+  useEffect(() => {
+    setTableGame(id ?? null)
+    return () => setTableGame(null)
+  }, [id])
+
+  // The game is kept on the server from the moment it opens: a sender made once. A copy with
+  // unsent changes sends them at once, and the server decides. A 409 answers it: the game went on
+  // on another device, the table takes the server's in place of its own and says so, and the
+  // sender goes on. A 410 answers it: the game was closed on another device, the working copy
+  // goes, and the table says so. Closing the table sends what still waits, once.
   useEffect(() => {
     const current = gameRef.current
-    if (!current || senderRef.current) return
-    const sender = new LiveSender(current.id, (status, message) => {
-      if (status === 410) {
-        clearGame(username)
-        endedRef.current = true
-        setClosedElsewhere(true)
-      } else {
-        setServerNote(message)
-      }
+    if (!current || senderRef.current || userId === null) return
+    const sender = new LiveSender(userId, current.id, {
+      onConflict: () => void askServer(true),
+      onRefused: (status, message) => {
+        if (status === 410) {
+          clearGame(userId, current.id)
+          endedRef.current = true
+          setClosedElsewhere(true)
+        } else {
+          setServerNote(message)
+        }
+      },
     })
     senderRef.current = sender
-    sender.push(current)
+    const entry = loadStored(userId, current.id)
+    if (entry !== null && !entry.sent) sender.push(current)
     return () => {
+      sender.sendWaiting()
       sender.dispose()
       senderRef.current = null
     }
-  }, [game?.id, username])
+  }, [game?.id, userId, askServer])
 
   // Every timer the table started goes when it closes, and the turn clock stops with the table:
-  // the time each seat has spent on its turns is kept with the game. A game just ended and kept
-  // is not stored again here.
+  // the time each seat has spent on its turns is kept with the game. Full screen ends with the
+  // table too, by Leave or by the browser's back button. A game just ended and kept is not stored
+  // again here.
   useEffect(
     () => () => {
       presses.stopAll()
       for (const t of diceTimers.current.values()) clearTimeout(t)
       if (rollTimer.current !== null) clearTimeout(rollTimer.current)
+      if (document.fullscreenElement !== null) void document.exitFullscreen()
       const current = gameRef.current
-      if (current !== null && !endedRef.current) {
+      if (current !== null && !endedRef.current && userId !== null) {
         const next = pauseTurn(current)
-        if (next !== current) saveGame(username, next)
+        if (next !== current) keepGame(userId, next)
       }
     },
-    [presses, username],
+    [presses, userId],
   )
 
   // The opening at this address is now counted up in this tab: a reload shows the rolls still.
@@ -286,33 +400,36 @@ export function GameTable() {
 
   // The table opens: the turn clock starts on the seat now active and the game is kept so. Time
   // while the table was closed is not counted. The clock waits for the play button while the
-  // opening has not been started, so nobody loses time while seats are claimed.
+  // opening has not been started, so nobody loses time while seats are claimed. Starting the
+  // clock is not a player's change: it is kept, and not sent by itself.
   useEffect(() => {
     const current = gameRef.current
-    if (current === null || !current.playing) return
+    if (current === null || !current.playing || userId === null) return
     const next = resumeTurn(current)
     if (next === current) return
     gameRef.current = next
     setGame(next)
-    saveGame(username, next)
-    senderRef.current?.push(next)
-  }, [game?.id, username])
+    keepGame(userId, next)
+  }, [game?.id, userId])
 
-  // The turn clock stops while the page is hidden and starts again when it shows.
+  // The turn clock stops while the page is hidden and starts again when it shows. When the table
+  // is shown again it also asks the server for the game itself, not by the list, which is not
+  // read while the page is hidden: with nothing unsent here and something newer there, it takes
+  // that.
   useEffect(() => {
     const onVis = () => {
       const current = gameRef.current
-      if (current === null) return
-      const next = document.visibilityState === 'visible' && current.playing ? resumeTurn(current) : pauseTurn(current)
-      if (next === current) return
-      gameRef.current = next
-      setGame(next)
-      saveGame(username, next)
-      senderRef.current?.push(next)
+      if (current === null || userId === null) return
+      const keep = (next: Game) => {
+        gameRef.current = next
+        setGame(next)
+        keepGame(userId, next)
+      }
+      clockThenAsk(current, document.visibilityState === 'visible', keep, () => void askServer(false))
     }
     document.addEventListener('visibilitychange', onVis)
     return () => document.removeEventListener('visibilitychange', onVis)
-  }, [username])
+  }, [userId, askServer])
 
   // Escape closes the tiles' panels and the open window. A window above has taken the event when
   // it is prevented, so this leaves it to that one.
@@ -322,21 +439,22 @@ export function GameTable() {
       if (e.key !== 'Escape' || e.defaultPrevented) return
       e.preventDefault()
       setOpenPanels({})
-      setPanel(null)
+      if (kept) leave()
+      else setPanel(null)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [openPanels, panel])
+  }, [openPanels, panel, kept, leave])
 
   /** One press on a tile: the life by `delta`, stored on the device at once. While the opening waits
    * for the play button it does nothing. */
   const tileTap = useCallback(
     (seat: number, delta: number) => {
       const current = gameRef.current
-      if (!current || !current.playing) return
+      if (!current || !current.playing || userId === null) return
       // A seat changed: the winner window may come back.
       setWinnerHidden(false)
-      const next = tapLife(username, current, seat, delta)
+      const next = tapLife(userId, current, seat, delta)
       noteLife(current, next)
       gameRef.current = next
       setGame(next)
@@ -348,7 +466,7 @@ export function GameTable() {
         setRolls(null)
       }
     },
-    [username, noteLife],
+    [userId, noteLife],
   )
 
   // A press applies as it lands: one on a short tap, ten on a long press and another ten every
@@ -363,6 +481,11 @@ export function GameTable() {
           tileTap(seat, delta)
         },
         () => {
+          // A seat that is out cancels the press held on it: the repeat stops with the seat.
+          if (gameRef.current?.seats[seat]?.out) {
+            presses.cancel(pointerId)
+            return
+          }
           tap('press')
           tileTap(seat, delta * 10)
         },
@@ -379,30 +502,36 @@ export function GameTable() {
    * winner, and the opening is put away. The seats stay as they were, claimed or not. */
   const start = useCallback(() => {
     const current = gameRef.current
-    if (!current || current.playing) return
+    if (!current || current.playing || userId === null) return
     const next = startGame(current)
     gameRef.current = next
     setGame(next)
-    saveGame(username, next)
+    saveGame(userId, next)
     senderRef.current?.push(next)
-  }, [username])
+    // The turn starts on the seat the opening lit, and the sound plays in the tap itself, which
+    // is the only moment browsers let it play.
+    void playTurn()
+  }, [userId])
 
   const passTurn = useCallback(() => {
     const current = gameRef.current
-    if (!current) return
+    if (!current || userId === null) return
     const next = advanceTurn(current)
     gameRef.current = next
     setGame(next)
-    saveGame(username, next)
+    saveGame(userId, next)
     senderRef.current?.push(next)
-  }, [username])
+    // The sound plays as the turn starts on the seat now active, in the tap that passed it; a
+    // pass with no seat left to pass to starts no turn and plays nothing.
+    if (next !== current) void playTurn()
+  }, [userId])
 
   /** One change from a tile's foot or windows, or the History window: the new game is kept on the
    * device at once. A change that applied nothing leaves the game as it is. */
   const applyCounter = useCallback(
     (change: (game: Game) => Game) => {
       const current = gameRef.current
-      if (!current) return
+      if (!current || userId === null) return
       const next = change(current)
       if (next === current) return
       // A seat changed: the winner window may come back.
@@ -410,10 +539,10 @@ export function GameTable() {
       noteLife(current, next)
       gameRef.current = next
       setGame(next)
-      saveGame(username, next)
+      saveGame(userId, next)
       senderRef.current?.push(next)
     },
-    [username, noteLife],
+    [userId, noteLife],
   )
 
   /** Opens a tile's panel, the Profile settings or the Counters, closing whatever that tile had
@@ -468,8 +597,8 @@ export function GameTable() {
 
   const doRestart = useCallback(() => {
     const current = gameRef.current
-    if (!current) return
-    const next = restartGame(username, current)
+    if (!current || userId === null) return
+    const next = restartGame(userId, current)
     gameRef.current = next
     setGame(next)
     // Restart keeps the live game: the restarted state is sent to the same device id.
@@ -479,39 +608,65 @@ export function GameTable() {
     setOpenPanels({})
     setRolls(null)
     clearLifeStarts()
-  }, [username, clearLifeStarts])
-  const leave = useLeaveTable()
+  }, [userId, clearLifeStarts])
   /** Ends the game by sending it to the server to be kept. A send that gets no answer waits on the
    * device and is sent later, and the owner lands on Games; a refusal keeps the game and
-   * the window says why it could not be saved. */
+   * the window says why it could not be saved. A second tap while it runs is ignored. */
   const saveFinished = useCallback(
     async (winner: number | null) => {
       const current = gameRef.current
-      if (!current || !username) return
+      if (!current || userId === null || savingRef.current) return
+      savingRef.current = true
+      setSaving(true)
       // Ending the game stops keeping it live: the save below drops the live game on the server,
       // and the sender must not send the state again after it, unless the save is refused.
       senderRef.current?.pause()
-      const finished = finishedGame(current, winner)
+      // The clock stops before the game is built, so the turn being played counts in its time.
+      const finished = finishedGame(pauseTurn(current), winner)
       setSaveError(null)
       try {
-        await api('/api/games', { method: 'POST', body: finished })
-      } catch (error) {
-        if (!waitsForRetry(error)) {
-          // A refusal: the game stays on the device, and the window says why.
-          setSaveError(errorText(error))
-          senderRef.current?.resume()
+        const saved = await sendFinished(userId, finished)
+        if (saved === null) {
+          // No answer: the finished game waits on the device and is sent later.
+          savingRef.current = false
+          setSaving(false)
+          endedRef.current = true
+          clearGame(userId, current.id)
+          setKept(true)
+          setPanel('end')
           return
         }
-        // No answer: the finished game waits on the device and is sent later.
-        pushUnsent(username, finished)
+        // The answer can hold another winner than the one sent: the game was already ended.
+        if (saved.winner !== winner) {
+          const name = saved.winner === null ? null : saved.seats.find((s) => s.seat === saved.winner)?.name
+          toast(
+            name === undefined || name === null
+              ? 'This game was already ended. It was a draw.'
+              : `This game was already ended. ${name} won.`,
+          )
+        }
+      } catch (error) {
+        savingRef.current = false
+        setSaving(false)
+        if (error instanceof ApiError && error.status === 410) {
+          // The game was discarded elsewhere: the copy goes, and the table says so.
+          clearGame(userId, current.id)
+          endedRef.current = true
+          setClosedElsewhere(true)
+          return
+        }
+        // A refusal: the game stays on the device, and the window says why.
+        setSaveError(errorText(error))
+        senderRef.current?.resume()
+        return
       }
       // The game is kept; closing the table must not store it again with the clock stopped.
       endedRef.current = true
-      clearGame(username)
+      clearGame(userId, current.id)
       setPanel(null)
       leave()
     },
-    [username, leave],
+    [userId, leave],
   )
 
   const toggleFullscreen = () => {
@@ -520,14 +675,24 @@ export function GameTable() {
   }
 
   if (id === undefined) {
-    // /games/table with no address: the device's working game's address, or Games.
-    return <Navigate to={stored !== null ? `/games/table/${stored.id}` : '/games'} replace />
+    // /games/table with no address: the device's newest stored game's address, or Games.
+    return <Navigate to={stored !== null ? `/games/table/${stored.game.id}` : '/games'} replace />
   }
   if (missing) {
     // The server has no game at this address: a plain line and the way back.
     return (
       <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-4 bg-surface font-sans text-ink">
         <p className="text-sm text-ink-dim">This game is no longer going on</p>
+        <Button onClick={leave}>Back to Games</Button>
+      </div>
+    )
+  }
+  if (fetchNote !== null && !game) {
+    // The fetch went wrong with anything but a 404: the error's own words, and the way back while
+    // it is tried again every five seconds.
+    return (
+      <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-4 bg-surface font-sans text-ink">
+        <p className="text-sm text-ink-dim">{fetchNote}</p>
         <Button onClick={leave}>Back to Games</Button>
       </div>
     )
@@ -550,8 +715,9 @@ export function GameTable() {
   const winner = winnerSeat(game)
   /** A tap beside the middle button's window closes it. The box that centres the window covers the
    * whole screen, so the tap lands on that box itself; one inside the window lands on its content. */
+  const closePanel = () => (kept ? leave() : setPanel(null))
   const closeOutside = (e: React.MouseEvent) => {
-    if (e.target === e.currentTarget) setPanel(null)
+    if (e.target === e.currentTarget) closePanel()
   }
 
   const runMenu = (action: MenuAction) => {
@@ -648,11 +814,26 @@ export function GameTable() {
               onClose={() => setPanel(null)}
             />
           ) : (
-            <EndGameWindow game={game} error={saveError} onSave={saveFinished} onClose={() => setPanel(null)} />
+            <div className="window-in flex max-h-full w-75 max-w-full flex-col overflow-hidden rounded-card border border-line bg-surface shadow-overlay">
+              <TableWindowHeader
+                icon={Flag}
+                title="End game"
+                closeLabel="Close the end of the game"
+                onClose={closePanel}
+              />
+              <EndGame
+                seats={game.seats}
+                error={saveError}
+                busy={saving}
+                kept={kept}
+                onSave={saveFinished}
+                onDone={leave}
+              />
+            </div>
           )}
         </div>
       ) : null}
-      {winner !== null && !winnerHidden ? (
+      {winner !== null && !winnerHidden && !kept ? (
         // One seat is left: the table says who won, in a window that reads straight rather than
         // turned like the tiles, and offers to keep the game or carry on at the table.
         <div className="backdrop-in absolute inset-0 z-40 flex items-center justify-center bg-surface/70 p-4">
@@ -660,7 +841,9 @@ export function GameTable() {
             <span className="text-center text-lg font-medium text-ink">{game.seats[winner]?.name} wins</span>
             {saveError ? <p className="text-center text-xs text-bad">{saveError}</p> : null}
             <div className="flex flex-wrap justify-center gap-2">
-              <Button onClick={() => saveFinished(winner)}>Save game</Button>
+              <Button onClick={() => saveFinished(winner)} disabled={saving}>
+                Save game
+              </Button>
               <Button
                 variant="outline"
                 onClick={() => {
@@ -905,12 +1088,14 @@ function GameMenuWindow({
   onAction: (action: MenuAction) => void
   onClose: () => void
 }) {
-  const rows: { label: string; icon: LucideIcon; action: MenuAction }[] = [
+  const [sound, setSound] = useState(soundOn)
+  const rows: { label: string; icon: LucideIcon; action: MenuAction | 'sound' }[] = [
     { label: 'Pass the turn', icon: SkipForward, action: 'pass' },
     { label: 'High roll', icon: Dice5, action: 'high-roll' },
     { label: 'Dice', icon: Dices, action: 'dice' },
     { label: 'History', icon: History, action: 'history' },
     ...(canFullscreen ? [{ label: 'Fullscreen', icon: Maximize, action: 'fullscreen' as MenuAction }] : []),
+    { label: 'Sound effects', icon: sound ? Volume2 : VolumeX, action: 'sound' },
     { label: 'Restart', icon: RotateCcw, action: 'restart' },
     { label: 'End game', icon: Flag, action: 'end' },
     { label: 'Leave', icon: LogOut, action: 'leave' },
@@ -925,11 +1110,24 @@ function GameMenuWindow({
           <button
             key={row.label}
             type="button"
-            onClick={() => onAction(row.action)}
+            aria-pressed={row.action === 'sound' ? sound : undefined}
+            onClick={() => {
+              if (row.action !== 'sound') return onAction(row.action)
+              setSoundOn(!sound)
+              setSound(!sound)
+            }}
             className="flex min-h-11 w-full shrink-0 items-center gap-2 rounded-lg px-3 text-sm text-ink hover:bg-accent/15 focus-visible:outline-2 focus-visible:outline-accent"
           >
-            <row.icon className="size-4 text-accent" aria-hidden />
+            <row.icon
+              className={cn('size-4', row.action === 'sound' && !sound ? 'text-ink-faint' : 'text-accent')}
+              aria-hidden
+            />
             {row.label}
+            {row.action === 'sound' ? (
+              <span aria-hidden className={cn('ml-auto', sound ? 'text-accent-hi' : 'text-ink-dim')}>
+                {sound ? 'On' : 'Off'}
+              </span>
+            ) : null}
           </button>
         ))}
       </div>
@@ -949,11 +1147,14 @@ function GameMenuWindow({
 
 /** The History window: one block per turn, oldest first and the newest scrolled to, each change a
  * row of its player's colour as a dot, their name, what happened and the signed number apart.
- * Undo last stays. The step it takes back keeps its mark. */
-function HistoryWindow({ game, onUndo, onClose }: { game: Game; onUndo: () => void; onClose: () => void }) {
+ * The star marks the very last event of the history, the one Undo takes back; the button says
+ * what it takes back, the pass or the last change. */
+export function HistoryWindow({ game, onUndo, onClose }: { game: Game; onUndo: () => void; onClose: () => void }) {
   const turns = historyTurns(game.history)
-  // The step the game is on, the one Undo last takes back, is the last change that is not a turn.
-  const current = game.history.findLast((event) => event.what !== 'turn')
+  // The star marks the very last event, the one Undo last takes back. A turn is not a line, so
+  // when the last event is a turn no line has the star, and the button says the pass.
+  const last = game.history.at(-1)
+  const current = last !== undefined && last.what !== 'turn' ? last : undefined
   // The seats' colours spread against each other, as on the tiles, so a seat wears one colour.
   const palette = seatPalette(game.seats)
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -988,7 +1189,7 @@ function HistoryWindow({ game, onUndo, onClose }: { game: Game; onUndo: () => vo
                 return (
                   <div
                     key={j}
-                    // The step the game is on, the one Undo last takes back, is marked.
+                    // The very last event of the history, the one Undo last takes back, is marked.
                     className={cn('flex min-h-7 items-center gap-2 px-2', isCurrent && 'font-medium')}
                   >
                     {/* The change's number within its turn, from 1. */}
@@ -1029,64 +1230,7 @@ function HistoryWindow({ game, onUndo, onClose }: { game: Game; onUndo: () => vo
           disabled={game.history.length === 0}
           className="w-full rounded px-3 py-2 text-left text-sm text-ink hover:bg-accent/25 focus-visible:outline-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-50 max-md:min-h-11"
         >
-          Undo last
-        </button>
-      </div>
-    </div>
-  )
-}
-
-/** The End game window: pick the winner from the seats, or a draw, then save the game. */
-function EndGameWindow({
-  game,
-  error,
-  onSave,
-  onClose,
-}: {
-  game: Game
-  error: string | null
-  onSave: (winner: number | null) => void
-  onClose: () => void
-}) {
-  // The chosen outcome: a seat's number, a draw, or nothing picked yet.
-  const [picked, setPicked] = useState<number | 'draw' | null>(null)
-  const choice = 'w-full rounded px-3 py-1.5 text-left text-sm focus-visible:outline-2 focus-visible:outline-accent'
-  const on = 'bg-accent/25 text-ink'
-  const off = 'text-ink-dim hover:bg-accent/25 hover:text-ink'
-  return (
-    <div className="window-in flex max-h-full w-72 flex-col overflow-hidden rounded-card border border-line bg-surface shadow-overlay">
-      <TableWindowHeader icon={Flag} title="End game" closeLabel="Close the end of the game" onClose={onClose} />
-      <div className="max-h-60 min-h-0 space-y-0.5 overflow-y-auto p-1.5">
-        {game.seats.map((seat, i) => (
-          <button
-            key={i}
-            type="button"
-            aria-pressed={picked === i}
-            aria-label={`${seat.name} wins`}
-            onClick={() => setPicked(i)}
-            className={cn(choice, picked === i ? on : off)}
-          >
-            {seat.name} wins
-          </button>
-        ))}
-        <button
-          type="button"
-          aria-pressed={picked === 'draw'}
-          onClick={() => setPicked('draw')}
-          className={cn(choice, picked === 'draw' ? on : off)}
-        >
-          Draw
-        </button>
-      </div>
-      <div className="border-t border-line p-1">
-        {error ? <p className="px-3 pt-1 pb-0.5 text-2xs text-bad">{error}</p> : null}
-        <button
-          type="button"
-          disabled={picked === null}
-          onClick={() => onSave(picked === 'draw' ? null : picked)}
-          className="w-full rounded px-3 py-1.5 text-left text-sm text-ink hover:bg-accent/25 focus-visible:outline-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-50"
-        >
-          Save game
+          {last?.what === 'turn' ? 'Undo pass turn' : 'Undo last'}
         </button>
       </div>
     </div>

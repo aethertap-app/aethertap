@@ -1,4 +1,4 @@
-import { RARITIES, TYPES, type CardType } from '@/lib/deck-stats'
+import { isLand, RARITIES, TYPES, type CardType } from '@/lib/deck-stats'
 import type { CardView } from '@/lib/decks'
 
 export const RESULT_COLOURS = ['W', 'U', 'B', 'R', 'G', 'C', 'M'] as const
@@ -30,7 +30,7 @@ export function resultStats(cards: CardView[]): ResultStats {
     const front = c.type_line.split('//')[0] ?? ''
     const type = TYPES.find((t) => front.includes(t)) ?? 'Other'
     types.set(type, (types.get(type) ?? 0) + 1)
-    if (type !== 'Land') curve[Math.min(Math.floor(c.cmc), 7)]! += 1
+    if (!isLand(c)) curve[Math.min(Math.floor(c.cmc), 7)]! += 1
     const rarity = (RARITIES as readonly string[]).includes(c.rarity) ? c.rarity : 'special'
     rarities[rarity as keyof typeof rarities] += 1
     const usd = Number(c.price_usd ?? 0)

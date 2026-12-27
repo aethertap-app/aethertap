@@ -16,6 +16,7 @@ import {
   setOut,
   setPool,
   setWatch,
+  startGame,
   type NewSeat,
   type SeatWho,
 } from '@/lib/game'
@@ -79,6 +80,9 @@ const seats: NewSeat[] = [
   },
 ]
 
+/** The user's id, as the stored games are kept by it. */
+const dana = 1
+
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -140,14 +144,14 @@ describe('a tap on a panel', () => {
   it('adds or takes one and stores it at once, leaving the game given untouched', () => {
     stubStorage()
     const game = newGame('commander', 40, 'two-facing', seats)
-    saveGame('dana', game)
-    const lower = tapLife('dana', game, 1, -1)
+    saveGame(dana, game)
+    const lower = tapLife(dana, game, 1, -1)
     expect(lower.seats[1]?.life).toBe(39)
     expect(game.seats[1]?.life).toBe(40)
-    expect(loadGame('dana')?.seats[1]?.life).toBe(39)
-    const higher = tapLife('dana', lower, 0, 1)
+    expect(loadGame(dana, game.id)?.seats[1]?.life).toBe(39)
+    const higher = tapLife(dana, lower, 0, 1)
     expect(higher.seats[0]?.life).toBe(41)
-    expect(loadGame('dana')?.seats[0]?.life).toBe(41)
+    expect(loadGame(dana, game.id)?.seats[0]?.life).toBe(41)
   })
 })
 
@@ -160,17 +164,38 @@ describe('Restart', () => {
     played = {
       ...played,
       seats: played.seats.map((s, i) => (i === 0 ? { ...s, life: 7 } : s)),
+      monarch: 0,
+      initiative: 1,
     }
-    saveGame('dana', played)
-    const next = restartGame('dana', played)
+    saveGame(dana, played)
+    const next = restartGame(dana, played)
+    // A true new start: a new high roll decides who begins, and the table waits for the play
+    // button, as after New game. No Monarch, no Initiative, turn 1, and the start at zero until
+    // play is tapped.
+    expect(next.playing).toBe(false)
+    expect(next.opening).not.toBeNull()
+    expect(next.active).toBe(next.opening?.winner)
+    expect(next.first).toBe(next.opening?.winner)
     expect(next.turn).toBe(1)
+    // The start is now, as `newGame` does, not zero: zero would show a start in 1970. Play sets
+    // it again.
+    expect(Date.now() - next.started_at).toBeLessThan(60_000)
+    expect(startGame(next, 1_764_000_900_000).started_at).toBe(1_764_000_900_000)
+    expect(next.turn_since).toBe(0)
+    expect(next.monarch).toBeNull()
+    expect(next.initiative).toBeNull()
     expect(next.seats.map((s) => s.life)).toEqual([20, 20])
     expect(next.seats[0]?.poison).toBe(0)
     expect(next.seats[1]?.tax).toEqual([0])
     expect(next.seats[0]?.out).toBe(false)
     expect(next.history).toEqual([])
-    expect(loadGame('dana')?.turn).toBe(1)
-    expect(loadGame('dana')?.seats.map((s) => s.life)).toEqual([20, 20])
+    // Seats, decks, format, layout and facing stay.
+    expect(next.seats.map((s) => s.name)).toEqual(['dana', 'Bren'])
+    expect(next.format).toBe('standard')
+    expect(next.layout).toBe('two-facing')
+    // Stored at once.
+    expect(loadGame(dana, next.id)?.turn).toBe(1)
+    expect(loadGame(dana, next.id)?.seats.map((s) => s.life)).toEqual([20, 20])
   })
 })
 
@@ -568,13 +593,13 @@ describe('Restart keeps the counters and the turn time', () => {
       ...game,
       seats: game.seats.map((s, i) => (i === 1 ? { ...s, time_ms: 9000 } : s)),
     }
-    const next = restartGame('dana', game)
+    const next = restartGame(dana, game)
     expect(next.seats[1]?.counters).toEqual([])
     expect(next.seats[1]?.pool).toEqual([])
     expect(next.seats[1]?.watch).toEqual([])
     expect(next.seats[1]?.mana).toEqual({ W: 0, U: 0, B: 0, R: 0, G: 0, C: 0 })
     expect(next.seats[1]?.time_ms).toBe(0)
-    expect(loadGame('dana')?.seats[1]?.time_ms).toBe(0)
+    expect(loadGame(dana, next.id)?.seats[1]?.time_ms).toBe(0)
   })
 })
 

@@ -4,28 +4,35 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   autoDpi,
   draftUnsaved,
+  leaveAsks,
   minDpi,
   missingArt,
   moveSlot,
   printChangeOptions,
   printKey,
+  momentOf,
+  saveSheet,
   settleCounts,
   slotDpi,
   slotImage,
   slotQuality,
   slotsEqual,
+  takePrint,
+  takeRead,
   unfoundCards,
   wheelZoom,
   willUpscale,
   withAutoDpi,
-  withPickedCards,
   wrapName,
   type Print,
   type Slot,
   type Slots,
 } from '@/lib/prints'
-import { api, queryClient } from '@/lib/api'
+import { api, queryClient, type Sheet } from '@/lib/api'
 import { card, sheet } from '@/lib/test-fixtures'
+
+const sonner = vi.hoisted(() => ({ error: vi.fn() }))
+vi.mock('sonner', () => ({ toast: { error: sonner.error, success: vi.fn(), warning: vi.fn() } }))
 
 const slot = (card: string, extra: Partial<Slot> = {}): Slot => ({ card, face: 0, art: null, ...extra })
 const art = { id: 'a', name: 'A', dpi: 600, source: 'MPC' }
@@ -33,9 +40,9 @@ const face = card({ image: '/img/scryfall/normal/sol.jpg', back_image: '/img/scr
 
 describe('slotsEqual', () => {
   it('matches identical slots, empty slots and order', () => {
-    const a: Slots = [slot('x'), null, slot('y', { face: 1, art, origin: 3 })]
-    expect(slotsEqual(a, [slot('x'), null, slot('y', { face: 1, art, origin: 3 })])).toBe(true)
-    expect(slotsEqual(a, [null, slot('x'), slot('y', { face: 1, art, origin: 3 })])).toBe(false)
+    const a: Slots = [slot('x'), null, slot('y', { face: 1, art })]
+    expect(slotsEqual(a, [slot('x'), null, slot('y', { face: 1, art })])).toBe(true)
+    expect(slotsEqual(a, [null, slot('x'), slot('y', { face: 1, art })])).toBe(false)
     expect(slotsEqual(a, [slot('x'), null])).toBe(false)
   })
 
@@ -43,7 +50,6 @@ describe('slotsEqual', () => {
     expect(slotsEqual([slot('x', { art })], [slot('x')])).toBe(false)
     expect(slotsEqual([slot('x', { art })], [slot('x', { art: { ...art, dpi: 1200 } })])).toBe(false)
     expect(slotsEqual([slot('x')], [slot('y')])).toBe(false)
-    expect(slotsEqual([slot('x', { origin: null })], [slot('x')])).toBe(true)
   })
 
   it('sees the by hand and not found flags', () => {
@@ -69,7 +75,7 @@ describe('draftUnsaved', () => {
 
 describe('slotImage', () => {
   it('prints MPC art when the slot has it', () => {
-    expect(slotImage(slot('x', { art }), face)).toBe('/img/mpc/a?w=400')
+    expect(slotImage(slot('x', { art }), face)).toBe('/img/mpc/a.jpg?w=400')
   })
 
   it("prints the card's Scryfall picture when the slot has no MPC art", () => {
@@ -221,11 +227,11 @@ describe('printChangeOptions', () => {
   })
 
   /** A print to seed and restore, id 900 for these tests alone. */
-  const aPrint = (name: string): Print => ({
+  const aPrint = (name: string, at = 0): Print => ({
     id: 900,
     name,
     deck_id: null,
-    updated_at: 0,
+    updated_at: at,
     preset_id: null,
     sheet: sheet(),
     slots: [],
@@ -243,19 +249,26 @@ describe('printChangeOptions', () => {
   let secondGate: Promise<void> = Promise.resolve()
 
   /** Answers every request of the tests: the two gated PATCHes by their body, one refused outright,
-   * and one GET that reads the print back. */
+   * a save of a moment gone by refused as changed on another device, and one GET that reads the
+   * print back. */
   function answers() {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (path: unknown, init?: { body?: unknown }) => {
         expect(String(path)).toBe('/api/prints/900')
         if (init?.body !== undefined) {
-          const change = JSON.parse(String(init.body)) as { name?: string }
+          const change = JSON.parse(String(init.body)) as { name?: string; slots?: unknown; updated_at?: number }
           if (change.name === 'first') {
             await firstGate
             return { ok: false, status: 400, json: async () => ({ error: 'Not allowed' }) }
           }
           if (change.name === 'only') return { ok: false, status: 400, json: async () => ({ error: 'Not allowed' }) }
+          if (change.slots !== undefined && change.updated_at === 3)
+            return {
+              ok: false,
+              status: 409,
+              json: async () => ({ error: 'This print changed on another device. Reload it.' }),
+            }
           await secondGate
           return { ok: true, status: 200, json: async () => aPrint('server') }
         }
@@ -308,6 +321,159 @@ describe('printChangeOptions', () => {
     await two
     await vi.waitFor(() => expect(queryClient.getQueryData<Print>(printKey(900))?.name).toBe('reread'))
     stop()
+  })
+
+  it("a print changed on another device is told with the server's words and a Reload", async () => {
+    answers()
+    onServer = aPrint('saved')
+    const stop = watching()
+    sonner.error.mockClear()
+    const reloaded = vi.fn()
+    takePrint(900, aPrint('taken', 3))
+    const change = queryClient.getMutationCache().build(queryClient, printChangeOptions(900, reloaded))
+    await change.execute({ slots: [] }).catch(() => {})
+    // The server's words, with a Reload that reads the print again.
+    expect(sonner.error).toHaveBeenCalledWith('This print changed on another device. Reload it.', {
+      action: { label: 'Reload', onClick: reloaded },
+    })
+    // Nothing newer is read in: the print stays as the page loaded it, and the art not saved stays
+    // on screen until the Reload is pressed.
+    expect(queryClient.getQueryData(printKey(900))).toEqual(aPrint('saved'))
+    const options = sonner.error.mock.calls.at(-1)?.[1] as { action: { onClick: () => void } }
+    options.action.onClick()
+    expect(reloaded).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
+  it('two saves that overlap go one after the other, and the second carries the new moment', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const asked: Record<string, unknown>[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_path: unknown, init?: { body?: unknown }) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+        asked.push(body)
+        if (body.sheet !== undefined) {
+          await gate
+          return { ok: true, status: 200, json: async () => aPrint('first saved', 5) }
+        }
+        return { ok: true, status: 200, json: async () => aPrint('second saved', 6) }
+      }),
+    )
+    takePrint(900, aPrint('taken', 3))
+    const options = printChangeOptions(900)
+    const first = queryClient.getMutationCache().build(queryClient, options)
+    const second = queryClient.getMutationCache().build(queryClient, options)
+    const one = first.execute({ sheet: sheet() })
+    // The second is asked while the first is on its way: it waits its turn, request and all.
+    await vi.waitFor(() => expect(asked).toHaveLength(1))
+    const two = second.execute({ slots: [] })
+    await vi.waitFor(() => expect(asked).toHaveLength(1))
+    release()
+    await one
+    await two
+    // The second went after the first's answer had moved the moment on.
+    expect(asked.map((body) => Object.keys(body))).toEqual([
+      ['sheet', 'updated_at'],
+      ['slots', 'updated_at'],
+    ])
+    expect(asked[1]!.updated_at).toBe(5)
+  })
+
+  it("a save after the export's save carries the moment its answer moved it on", async () => {
+    const asked: Record<string, unknown>[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_path: unknown, init?: { body?: unknown }) => {
+        asked.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+        return { ok: true, status: 200, json: async () => aPrint('saved', asked.length === 1 ? 7 : 8) }
+      }),
+    )
+    takePrint(900, aPrint('taken', 3))
+    await saveSheet(900, sheet())
+    const change = queryClient.getMutationCache().build(queryClient, printChangeOptions(900))
+    await change.execute({ slots: [] })
+    expect(asked.map((body) => body.updated_at)).toEqual([3, 7])
+  })
+
+  it('a re-read in between leaves the moment a save carries as it was taken', async () => {
+    const asked: Record<string, unknown>[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_path: unknown, init?: { body?: unknown }) => {
+        if (init?.body !== undefined) {
+          asked.push(JSON.parse(String(init.body)) as Record<string, unknown>)
+          return { ok: true, status: 200, json: async () => aPrint('saved', 4) }
+        }
+        // A print of other cards, at a newer moment.
+        return { ok: true, status: 200, json: async () => ({ ...aPrint('server', 9), slots: [slot('elsewhere')] }) }
+      }),
+    )
+    takePrint(900, aPrint('taken', 3))
+    // The query reads the print again by itself, and its answer carries a newer moment.
+    await queryClient.fetchQuery({ queryKey: printKey(900), queryFn: () => api<Print>('/api/prints/900') })
+    expect(queryClient.getQueryData<Print>(printKey(900))?.updated_at).toBe(9)
+    const change = queryClient.getMutationCache().build(queryClient, printChangeOptions(900))
+    await change.execute({ slots: [] })
+    // The save still carries the moment the page took the print in at.
+    expect(asked[0]!.updated_at).toBe(3)
+  })
+})
+
+describe('takeRead', () => {
+  const taken = { slots: [slot('x')], sheet: sheet(), updated_at: 3 }
+
+  it('moves the moment on for the same content and a newer moment', () => {
+    takePrint(900, taken)
+    takeRead(900, { ...taken, updated_at: 7 })
+    expect(momentOf(900)?.at).toBe(7)
+  })
+
+  it("leaves the moment when a rename's answer holds another device's cards", async () => {
+    takePrint(900, taken)
+    const answer = { ...taken, id: 900, name: 'new', updated_at: 9, slots: [slot('elsewhere')] }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, status: 200, json: async () => answer })),
+    )
+    await queryClient.getMutationCache().build(queryClient, printChangeOptions(900)).execute({ name: 'new' })
+    vi.unstubAllGlobals()
+    expect(momentOf(900)?.at).toBe(3)
+  })
+
+  it('leaves a read with other slots alone', () => {
+    takePrint(900, taken)
+    takeRead(900, { ...taken, updated_at: 7, slots: [slot('x', { art })] })
+    expect(momentOf(900)?.at).toBe(3)
+  })
+
+  it('leaves a read with another layout alone', () => {
+    takePrint(900, taken)
+    takeRead(900, { ...taken, updated_at: 7, sheet: sheet({ dpi: 600 }) })
+    expect(momentOf(900)?.at).toBe(3)
+  })
+
+  it('leaves a read that carries an older moment alone', () => {
+    takePrint(900, taken)
+    takeRead(900, { ...taken, updated_at: 2 })
+    expect(momentOf(900)?.at).toBe(3)
+  })
+
+  it('takes a read whose layout lists its fields in another order as the same content', () => {
+    takePrint(900, taken)
+    const turned = Object.fromEntries(Object.entries(taken.sheet).reverse()) as Sheet
+    takeRead(900, { ...taken, updated_at: 7, sheet: turned })
+    expect(momentOf(900)?.at).toBe(7)
+  })
+})
+
+describe('leaveAsks', () => {
+  it('asks about art not saved while a move, and not once the print is deleted', () => {
+    expect(leaveAsks(false, true, true)).toBe(true)
+    expect(leaveAsks(false, false, true)).toBe(false)
+    expect(leaveAsks(false, true, false)).toBe(false)
+    expect(leaveAsks(true, true, true)).toBe(false)
   })
 })
 
@@ -403,18 +569,5 @@ describe('unfoundCards', () => {
       { name: 'Opt', index: 2, sheet: 1, picture: true },
       { name: 'Bare', index: 7, sheet: 2, picture: false },
     ])
-  })
-})
-
-describe('withPickedCards', () => {
-  it('gives a printing picked by hand its picture, and keeps it out of missingArt and unfoundCards', () => {
-    // The slot names a printing the print holds no data for yet: a pick the save has not brought back.
-    const picked = card({ image: '/img/new.png' })
-    const slot: Slot = { card: picked.id, face: 0, art: null, by_hand: true }
-    const print: Pick<Print, 'slots' | 'cards'> = { slots: [slot], cards: {} }
-    const shown = { ...print, cards: withPickedCards(print, { [picked.id]: picked }) }
-    expect(slotImage(slot, shown.cards[picked.id])).toBe('/img/new.png?square=true')
-    expect(missingArt(shown)).toEqual([])
-    expect(unfoundCards(shown, 4)).toEqual([])
   })
 })

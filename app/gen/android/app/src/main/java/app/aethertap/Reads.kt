@@ -16,6 +16,9 @@ private const val PAGE = "index.html"
 private const val NEXT = "index.next.html"
 private const val PAGE_CSP = "index.csp"
 
+/** The mark every page of the interface holds: an answer without it is not this app's page. */
+private const val MARKER = "name=\"aethertap-app\""
+
 /** The kinds of file the interface is made of, for a file answered from the device. */
 private val TYPES = mapOf(
     "js" to "text/javascript",
@@ -58,22 +61,21 @@ internal class Reads(
         }
     }
 
-    /** The page from the server when it answers, else the last whole one kept, else the built-in one. */
+    /** The page from the server when it answers as the app's own, else the last whole one kept,
+     * else the built-in one. An answer that is not the app's page is not shown: the address may now
+     * answer something else, and the screen to change the server is part of the page. */
     private suspend fun page(path: String): Read {
         if (api.reachable.value) {
             try {
                 api.raw("GET", path, null).use { answer ->
-                    if (answer.code == 200) {
-                        val text = answer.body.string()
+                    val text = if (answer.code == 200) answer.body.string() else null
+                    if (text != null && MARKER in text) {
                         val csp = answer.header("Content-Security-Policy").orEmpty()
                         web.mkdirs()
                         File(web, NEXT).writeText(text)
                         File(web, PAGE_CSP).writeText(csp)
                         follow()
                         return Read(200, "text/html", temp(text.toByteArray()), csp)
-                    }
-                    if (answer.code < 500) {
-                        return Read(answer.code, answer.header("Content-Type").orEmpty(), temp(answer.body.bytes()), "")
                     }
                 }
             } catch (_: OutOfReach) {
@@ -132,7 +134,9 @@ internal class Reads(
                 val paths = (0 until list.length()).map(list::getString).filter(::safeListed)
                 for (path in paths) {
                     val target = File(web, path.removePrefix("/"))
-                    if (target.isFile) continue
+                    // Files under /assets/ never change under their name; the others are renewed
+                    // behind every page, so an update that changes them is kept too.
+                    if (target.isFile && path.startsWith("/assets/")) continue
                     target.parentFile?.mkdirs()
                     val part = File(target.path + ".part")
                     api.fetch(path, part)

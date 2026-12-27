@@ -1,9 +1,6 @@
 <p align="center">
   <a href="https://aethertap.app">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset=".github/logo-dark.png">
-      <img src=".github/logo-light.png" width="500" alt="Aethertap">
-    </picture>
+    <img src=".github/logo.png" width="436" alt="Aethertap">
   </a>
 </p>
 
@@ -43,6 +40,7 @@ services:
       # The user that owns the data folder. Run `id` to see yours.
       PUID: 1000
       PGID: 1000
+      # The time zone: the log's times, a backup's name and the month a game counts in.
       TZ: Etc/UTC
       # The IP address of your reverse proxy. Leave it empty if you have none.
       AETHERTAP_PROXY: ""
@@ -77,6 +75,11 @@ Make a backup first, in `Settings` -> `Backups`.
 
 Use a reverse proxy to terminate TLS for your Aethertap server, and put its IP address in `AETHERTAP_PROXY`: Aethertap then answers only that proxy. `Passkeys` only work over https.
 
+- **The proxy runs on the same machine:** publish the port as `127.0.0.1:8380:8380`, so nobody can go around the proxy. If every page then says "Forbidden", put the address the log says it refused in `AETHERTAP_PROXY`.
+- **The proxy is a container:** give it a fixed address on a network it shares with Aethertap, put that address in `AETHERTAP_PROXY`, and remove `ports`.
+
+Do not enter an address from the log while the port is open to other machines: with Docker it can stand for every visitor, and Aethertap would then trust all of them.
+
 ### Forgot the admin password?
 
 ```bash
@@ -104,6 +107,18 @@ You can also get it directly from [Obtainium](https://github.com/ImranR98/Obtain
 Bug reports and ideas are welcome in Issues, or join us on [Discord](https://aethertap.app/discord). Pull requests are closed for now.
 
 Report a security problem privately through the Security tab.
+
+## Support
+
+Aethertap is free, and donating unlocks nothing extra. If you’d like to support it anyway:
+
+- **Ko-fi:** [slightlyuselesscreations](https://ko-fi.com/slightlyuselesscreations)
+- **Bitcoin (BTC):** `bc1q83gy5tdnt267wwr5tdjzq2n9d4r0yznp6stpez`
+- **Ethereum (ETH):** `0xDf8751F392D5087B67134d2AFd8248a48aEf396A`
+
+| Bitcoin (BTC) | Ethereum (ETH) |
+| :---: | :---: |
+| <img src=".github/qr-btc.png" width="180" alt="QR code of the Bitcoin address"> | <img src=".github/qr-eth.png" width="180" alt="QR code of the Ethereum address"> |
 
 ## Attributions
 

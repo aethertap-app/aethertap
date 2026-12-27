@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE deck_cards SET quantity = MIN(quantity + (SELECT COALESCE(quantity, 0) FROM deck_cards WHERE id = ?), 999)\n                       WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "f9156aa44f2133ef781ec0b1707ba10b31b288afe7319cf60948a76f77aaa7a5"
+}

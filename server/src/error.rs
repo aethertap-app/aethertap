@@ -13,12 +13,18 @@ pub enum AppError {
     /// A refused sign in, saying what was wrong with it; a 401 like `Unauthorized`.
     #[error("{0}")]
     SignInRefused(&'static str),
+    /// A print changed on another device while a page held an older copy of it; a 409 like
+    /// `Conflict`, with the words of its own.
+    #[error("This print changed on another device. Reload it.")]
+    PrintChanged,
     #[error("{0}")]
     Forbidden(&'static str),
     #[error("Not found")]
     NotFound,
     #[error("This game was closed")]
     Gone,
+    #[error("This game went on on another device")]
+    Conflict,
     #[error("Too many attempts")]
     TooMany { retry_after_secs: u64 },
     #[error("{service} paused, asks again in {retry_after_secs} s")]
@@ -32,6 +38,9 @@ pub enum AppError {
         status: u16,
         detail: String,
     },
+    /// The host answered, but with no picture in it: a clear no, told apart from a failed ask.
+    #[error("No picture at the address")]
+    NoPicture,
     #[error("Server error")]
     Internal(String),
 }
@@ -89,8 +98,9 @@ impl IntoResponse for AppError {
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Gone => StatusCode::GONE,
+            Self::Conflict | Self::PrintChanged => StatusCode::CONFLICT,
             Self::TooMany { .. } | Self::Paused { .. } => StatusCode::TOO_MANY_REQUESTS,
-            Self::Outside { .. } => StatusCode::BAD_GATEWAY,
+            Self::Outside { .. } | Self::NoPicture => StatusCode::BAD_GATEWAY,
             Self::Internal(detail) => {
                 tracing::error!("{detail}");
                 StatusCode::INTERNAL_SERVER_ERROR

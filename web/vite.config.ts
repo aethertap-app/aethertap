@@ -23,6 +23,8 @@ function appFiles(): Plugin {
         const file = path.relative('public', path.join(entry.parentPath, entry.name))
         if (entry.isFile() && !file.startsWith('models')) files.push(file)
       }
+      // The app keeps the licences the build writes too, though they are emitted after this list.
+      files.push('licenses.md')
       this.emitFile({
         type: 'asset',
         fileName: 'app-files.json',
@@ -56,6 +58,8 @@ export default defineConfig({
   plugins: [react(), tailwindcss(), buildPrintCode(), appFiles()],
   // The worker loads the upscaling runtime only when a print asks for it, which takes a module.
   worker: { format: 'es' },
+  // The licences of the bundled packages and the fonts, written for the public downloads.
+  build: { license: { fileName: 'licenses.md' } },
   define: { __APP_VERSION__: JSON.stringify(version) },
   resolve: {
     alias: [

@@ -3,17 +3,20 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, api, queryClient } from '@/lib/api'
 import {
+  addLine,
   applyToCards,
   applyToDecks,
   deckChangeOptions,
   deckKey,
   importList,
+  mpcImage,
+  refreshDeck,
   shownDecks,
   deckTags,
   type Deck,
   type DeckSummary,
 } from '@/lib/decks'
-import { deckCard } from '@/lib/test-fixtures'
+import { card, deckCard } from '@/lib/test-fixtures'
 
 /** The calls `api` made, so a test can name what was sent. */
 const sent: { path: string; method: string }[] = []
@@ -50,9 +53,36 @@ function deckWith(cards: ReturnType<typeof deckCard>[]): Deck {
   }
 }
 
+/** A view of the deck, kept fresh so it does not read it until a test says so. */
+function watching(saved: Deck) {
+  const observer = new QueryObserver(queryClient, {
+    queryKey: deckKey(saved.id),
+    queryFn: () => api<Deck>(`/api/decks/${saved.id}`),
+    initialData: saved,
+    staleTime: Infinity,
+  })
+  return observer.subscribe(() => {})
+}
+
 afterEach(() => {
   sent.length = 0
   vi.unstubAllGlobals()
+})
+
+describe('mpcImage', () => {
+  it('builds the scan address with the picture ending', () => {
+    const art = { id: 'abc', name: 'n', dpi: 600, source: 's' }
+    expect(mpcImage(art)).toBe('/img/mpc/abc.jpg?w=400')
+    expect(mpcImage(art, 1200)).toBe('/img/mpc/abc.jpg?w=1200')
+  })
+})
+
+describe('addLine', () => {
+  it('adds the card by its name, and a token by its set and number', () => {
+    expect(addLine(card({ name: 'Sol Ring' }), 'Mainboard')).toBe('Mainboard\n1 Sol Ring')
+    const goblin = card({ name: 'Goblin', type_line: 'Token \u2014 Goblin', set: 'tst', collector_number: '7' })
+    expect(addLine(goblin, 'Tokens')).toBe('Tokens\n1 Goblin (tst) 7')
+  })
 })
 
 describe('applyToCards', () => {
@@ -192,17 +222,6 @@ describe('deckChangeOptions', () => {
 
   const guess = (deck: Deck, input: string): Deck => ({ ...deck, name: input })
 
-  /** A view of the deck, kept fresh so it does not read it until a test says so. */
-  function watching(saved: Deck) {
-    const observer = new QueryObserver(queryClient, {
-      queryKey: deckKey(saved.id),
-      queryFn: () => api<Deck>(`/api/decks/${saved.id}`),
-      initialData: saved,
-      staleTime: Infinity,
-    })
-    return observer.subscribe(() => {})
-  }
-
   it('a refusal alone puts the deck back as it was', async () => {
     queryClient.clear()
     const saved = deckWith([])
@@ -256,5 +275,101 @@ describe('deckChangeOptions', () => {
     await two
     await vi.waitFor(() => expect(queryClient.getQueryData<Deck>(deckKey(saved.id))?.name).toBe('reread'))
     stop()
+  })
+
+  it("keeps the answer while a save without the deck's name runs", async () => {
+    queryClient.clear()
+    const saved = deckWith([])
+    const stop = watching(saved)
+    let openUnrelated: () => void = () => {}
+    const gate = new Promise<void>((r) => (openUnrelated = r))
+    // A save of another kind, such as an export or the Combos window's own button: it carries no
+    // mutation key, and must not hold back this deck's answer.
+    const unrelated = queryClient.getMutationCache().build(queryClient, {
+      mutationFn: async () => {
+        await gate
+        return null
+      },
+    })
+    const run = unrelated.execute(undefined).catch(() => {})
+    await vi.waitFor(() => expect(queryClient.isMutating()).toBe(1))
+    const send = async () => ({ ...deckWith([]), name: 'server' })
+    const change = queryClient.getMutationCache().build(queryClient, deckChangeOptions(saved.id, send))
+    await change.execute('x')
+    expect(queryClient.getQueryData<Deck>(deckKey(saved.id))?.name).toBe('server')
+    openUnrelated()
+    await run
+    stop()
+  })
+})
+
+describe('refreshDeck', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    queryClient.clear()
+  })
+
+  /** Answers the refresh with the given deck, a 204 or an error. */
+  function serving(answer: 'deck' | 204 | 500, name = 'Up to date') {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        if (answer === 500) return { ok: false, status: 500, json: async () => ({ error: 'Scryfall is away' }) }
+        if (answer === 204) return { ok: true, status: 204 }
+        return { ok: true, status: 200, json: async () => ({ ...deckWith([]), name }) }
+      }),
+    )
+  }
+
+  it('puts the answered deck in place when nothing of it is on its way', async () => {
+    queryClient.clear()
+    queryClient.setQueryData(deckKey(7), deckWith([]))
+    serving('deck')
+    await refreshDeck(7)
+    expect(queryClient.getQueryData<Deck>(deckKey(7))?.name).toBe('Up to date')
+  })
+
+  it('reads the deck again when the answer arrives during a change of it', async () => {
+    queryClient.clear()
+    const saved = deckWith([])
+    let openChange: () => void = () => {}
+    const gate = new Promise<void>((r) => (openChange = r))
+    const changeSend = async () => {
+      await gate
+      throw new ApiError(400, 'No')
+    }
+    const reread = { ...deckWith([]), name: 'reread' }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: unknown) => {
+        if (String(path).endsWith('/refresh'))
+          return { ok: true, status: 200, json: async () => ({ ...deckWith([]), name: 'stale' }) }
+        return { ok: true, status: 200, json: async () => reread }
+      }),
+    )
+    const stop = watching(saved)
+    const change = queryClient.getMutationCache().build(queryClient, deckChangeOptions(saved.id, changeSend))
+    const run = change.execute('x').catch(() => {})
+    await vi.waitFor(() => expect(queryClient.isMutating()).toBe(1))
+    await refreshDeck(7)
+    // The change is on its way: the answered deck does not take the place of the one shown.
+    expect(queryClient.getQueryData<Deck>(deckKey(7))?.name).toBe('Test')
+    // The change ends, and then the deck is read from the server once.
+    openChange()
+    await run
+    await vi.waitFor(() => expect(queryClient.getQueryData<Deck>(deckKey(7))?.name).toBe('reread'))
+    stop()
+  })
+
+  it('says nothing on a 204 or an error, and leaves the deck alone', async () => {
+    queryClient.clear()
+    const saved = deckWith([])
+    queryClient.setQueryData(deckKey(7), saved)
+    serving(204)
+    await expect(refreshDeck(7)).resolves.toBeUndefined()
+    expect(queryClient.getQueryData<Deck>(deckKey(7))).toEqual(saved)
+    serving(500)
+    await expect(refreshDeck(7)).resolves.toBeUndefined()
+    expect(queryClient.getQueryData<Deck>(deckKey(7))).toEqual(saved)
   })
 })

@@ -32,6 +32,9 @@ const MAX_FEEDS: i64 = 30;
 const KEEP: i64 = 40;
 /// The stories one ask for.
 const STORIES: i64 = 60;
+/// The newest stories of each feed that are always in the ask, beside the newest of all, so
+/// a quiet outlet's button never runs dry beside a busy one.
+const PER_FEED: i64 = 12;
 /// A feed read is cut off here, whole.
 const FEED_TIMEOUT: Duration = Duration::from_secs(20);
 /// A feed body is counted while it streams in, and cut off here. Content-Length is never trusted.
@@ -422,13 +425,22 @@ async fn gather(state: &AppState, raw_url: &str) -> AppResult<Gathered> {
 /// newest first, only the newest `KEEP` of them converted, and a story too large or too deep to
 /// convert kept without a body.
 fn gathered(bytes: &[u8], content_type: Option<&str>, url: &reqwest::Url) -> AppResult<Gathered> {
-    let feed = feed_rs::parser::parse(bytes).map_err(|_| {
-        if looks_html(content_type, bytes) {
-            AppError::bad(WEB_PAGE)
-        } else {
-            AppError::bad(NOT_FEED)
-        }
-    })?;
+    // A story without an id of its own is known by its link alone: the library would fill a
+    // missing id from the link and the title together, and an outlet fixing a typo in a title
+    // would make the story appear twice.
+    let feed = feed_rs::parser::Builder::new()
+        .id_generator(|links, _title, _uri| {
+            story_link(links).map_or_else(String::new, |u| u.as_str().to_owned())
+        })
+        .build()
+        .parse(bytes)
+        .map_err(|_| {
+            if looks_html(content_type, bytes) {
+                AppError::bad(WEB_PAGE)
+            } else {
+                AppError::bad(NOT_FEED)
+            }
+        })?;
     let (name, mut raws) = harvest(&feed, url, now());
     // Newest first, and only the newest KEEP are worth converting.
     raws.sort_by_key(|a| std::cmp::Reverse(a.published_at));
@@ -496,37 +508,76 @@ fn stored_of(raw: Raw) -> Stored {
     }
 }
 
-/// The feed's name: its title, trimmed and with its spaces collapsed, at most 60 characters,
-/// the host when it has none; and its stories, the ones told by a title and an http link.
+/// The feed's name: its title as plain text, at most 60 characters, the host when it has
+/// none; and its stories, the ones told by a title and a link to their page.
 fn harvest(feed: &feed_rs::model::Feed, url: &reqwest::Url, at: i64) -> (String, Vec<Raw>) {
     let name = feed
         .title
         .as_ref()
-        .map(|t| t.content.split_whitespace().collect::<Vec<_>>().join(" "))
+        .map(|t| plain_wording(&t.content, url))
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| url.host_str().unwrap_or("").to_owned());
     let name = name.chars().take(NAME_MAX).collect::<String>();
     let stories = feed
         .entries
         .iter()
-        .filter_map(|entry| raw_of(entry, at))
+        .filter_map(|entry| raw_of(entry, url, at))
         .collect();
     (name, stories)
 }
 
-/// One entry as a story, or none when it has no title or no http or https link. No date is the
+/// Words a feed can write as HTML or with entities the library leaves alone: the title and
+/// the feed's name take the same road as a story's summary. When the conversion refuses, the
+/// words stay as the feed wrote them.
+fn plain_wording(raw: &str, url: &reqwest::Url) -> String {
+    story::convert(raw, url, None).map_or_else(|_| raw.trim().to_owned(), |c| story::plain(&c.text))
+}
+
+/// A link's address as a web address, or none.
+fn page(l: &feed_rs::model::Link) -> Option<reqwest::Url> {
+    reqwest::Url::parse(l.href.as_str())
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https"))
+}
+
+/// Whether a link is no comments feed, by its target or by a comments `rel`.
+fn not_comments(l: &feed_rs::model::Link) -> bool {
+    l.target.is_none()
+        && !l.rel.as_deref().is_some_and(|r| {
+            r.eq_ignore_ascii_case("comments") || r.eq_ignore_ascii_case("replies")
+        })
+}
+
+/// The story's own page among its links: never a comments link, and the page itself -- the
+/// one with no `rel`, or `rel="alternate"` -- when there is one, and any other the feed gave
+/// otherwise. Blogger lists the comments feed first, so the order of the file alone cannot be
+/// trusted.
+fn story_link(links: &[feed_rs::model::Link]) -> Option<reqwest::Url> {
+    links
+        .iter()
+        .filter(|l| not_comments(l))
+        .find(|l| {
+            l.rel
+                .as_deref()
+                .is_none_or(|r| r.eq_ignore_ascii_case("alternate"))
+        })
+        .and_then(page)
+        .or_else(|| links.iter().filter(|l| not_comments(l)).find_map(page))
+}
+
+/// One entry as a story, or none when it has no title or no link to its page. No date is the
 /// time first read; a date in the future counts as now.
-fn raw_of(entry: &feed_rs::model::Entry, at: i64) -> Option<Raw> {
-    let title = entry.title.as_ref().map(|t| t.content.trim())?;
+fn raw_of(entry: &feed_rs::model::Entry, feed_url: &reqwest::Url, at: i64) -> Option<Raw> {
+    // The title as the feed wrote it can hold HTML or an entity; it takes the same road as
+    // the story's summary.
+    let title = entry
+        .title
+        .as_ref()
+        .map(|t| plain_wording(&t.content, feed_url))?;
     if title.is_empty() {
         return None;
     }
-    let url = entry
-        .links
-        .iter()
-        .map(|l| l.href.as_str())
-        .filter_map(|h| reqwest::Url::parse(h).ok())
-        .find(|u| matches!(u.scheme(), "http" | "https"))?;
+    let url = story_link(&entry.links)?;
     let guid = if entry.id.is_empty() {
         url.as_str().to_owned()
     } else {
@@ -574,7 +625,7 @@ fn raw_of(entry: &feed_rs::model::Entry, at: i64) -> Option<Raw> {
         .filter(|s| !s.trim().is_empty());
     Some(Raw {
         guid,
-        title: title.to_owned(),
+        title,
         author,
         url,
         published_at,
@@ -665,7 +716,18 @@ async fn store(
 ) -> AppResult<i64> {
     let mut tx = state.db.begin().await?;
     let feed_id = match feed_id {
-        Some(id) => id,
+        Some(id) => {
+            // The feed may have gone while this read ran, and a new one may have taken its
+            // number: the stories are the old feed's, so they stop here rather than land
+            // under the new one.
+            let kept = sqlx::query_scalar!(r#"SELECT url FROM feeds WHERE id = ? LIMIT 1"#, id)
+                .fetch_optional(&mut *tx)
+                .await?;
+            if kept.as_deref() != Some(url) {
+                return Err(AppError::bad("This feed is no longer in the list"));
+            }
+            id
+        }
         // A feed just added has just been read: its times are set with it.
         None => sqlx::query_scalar!(
             r#"INSERT INTO feeds (name, url, enabled, added_at, read_at, tried_at)
@@ -681,7 +743,9 @@ async fn store(
         .map_err(dup_url)?,
     };
     let mut gone: Vec<String> = Vec::new();
-    for s in &gathered.stories {
+    // Oldest first, so the newest story of a feed without dates gets the highest number:
+    // Home and the pruning tell the stories of one time apart by their number.
+    for s in gathered.stories.iter().rev() {
         store_story(&mut tx, feed_id, s, &mut gone).await?;
     }
     // The older stories past the newest 40 go, with the picture files nothing else names.
@@ -718,6 +782,18 @@ async fn store_story(
     s: &Stored,
     gone: &mut Vec<String>,
 ) -> AppResult<()> {
+    // Up to 0.0.2 a story without an id of its own was kept under a made one, at most 32 hex
+    // digits: it takes its link as its id here, or it would be stored a second time.
+    if s.guid == s.url {
+        sqlx::query!(
+            "UPDATE OR IGNORE stories SET guid = url
+             WHERE feed_id = ? AND url = ? AND length(guid) <= 32 AND guid NOT GLOB '*[^0-9a-f]*'",
+            feed_id,
+            s.url
+        )
+        .execute(&mut **tx)
+        .await?;
+    }
     let id: i64 = sqlx::query_scalar!(
         r#"INSERT INTO stories (feed_id, guid, title, author, url, published_at, body, excerpt, picture, full, satire)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -838,10 +914,11 @@ fn spawn_read(state: &AppState, feed: i64, url: &str) {
             let gathered = gather(&state, &url).await?;
             store(&state, Some(feed), &url, gathered).await?;
             sqlx::query!(
-                "UPDATE feeds SET read_at = ?, tried_at = ?, error = NULL WHERE id = ?",
+                "UPDATE feeds SET read_at = ?, tried_at = ?, error = NULL WHERE id = ? AND url = ?",
                 now(),
                 now(),
-                feed
+                feed,
+                url.as_str()
             )
             .execute(&state.db)
             .await?;
@@ -852,10 +929,11 @@ fn spawn_read(state: &AppState, feed: i64, url: &str) {
             let reason = reason_of(&e);
             tracing::warn!("news feed {feed}: {reason}");
             if let Err(e) = sqlx::query!(
-                "UPDATE feeds SET tried_at = ?, error = ? WHERE id = ?",
+                "UPDATE feeds SET tried_at = ?, error = ? WHERE id = ? AND url = ?",
                 now(),
                 reason,
-                feed
+                feed,
+                url.as_str()
             )
             .execute(&state.db)
             .await
@@ -957,7 +1035,7 @@ pub struct StoryDetail {
 pub struct NewsAnswer {
     /// The feeds that are on, by name.
     feeds: Vec<FeedRef>,
-    /// Their stories, newest first, at most 60.
+    /// Their stories, newest first: the newest 60 of all of them, and the newest 12 of each.
     stories: Vec<StorySummary>,
     /// The newest successful read.
     read_at: Option<i64>,
@@ -1075,15 +1153,34 @@ pub async fn home(
     }
     // A read runs, or this ask just started one.
     let reading = started || state.news.running();
+    // The newest STORIES of all the feeds on, and the newest PER_FEED of each of them, so a
+    // quiet outlet's button never runs dry beside a busy one.
     let stories = sqlx::query_as!(
         StoryRow,
         r#"SELECT s.id AS "id!", s.feed_id AS "feed_id!", f.name AS feed, s.title, s.author,
                   s.published_at, s.excerpt, s.picture, s.satire AS "satire: bool"
            FROM stories s JOIN feeds f ON f.id = s.feed_id
            WHERE f.enabled = 1
-           ORDER BY s.published_at DESC, s.id DESC
-           LIMIT ?"#,
-        STORIES
+             AND (s.id IN (
+                     SELECT s2.id
+                     FROM stories s2
+                     WHERE s2.feed_id IN (SELECT id FROM feeds WHERE enabled = 1)
+                     ORDER BY s2.published_at DESC, s2.id DESC
+                     LIMIT ?
+                 )
+                 OR s.id IN (
+                     SELECT id FROM (
+                         SELECT s3.id AS id,
+                                row_number() OVER (PARTITION BY s3.feed_id
+                                                   ORDER BY s3.published_at DESC, s3.id DESC) AS rn
+                         FROM stories s3
+                         WHERE s3.feed_id IN (SELECT id FROM feeds WHERE enabled = 1)
+                     )
+                     WHERE rn <= ?
+                 ))
+           ORDER BY s.published_at DESC, s.id DESC"#,
+        STORIES,
+        PER_FEED
     )
     .fetch_all(&state.db)
     .await?;
@@ -1295,9 +1392,10 @@ pub async fn picture(
     let dir = state.data.join("img").join("news");
     let file = images::cache_path(&dir, url.as_str());
     let bytes = match tokio::fs::read(&file).await {
-        Ok(bytes) => bytes,
+        // A file left empty or broken by a power cut is no picture: it is fetched again.
+        Ok(bytes) if PICTURE_TYPES.contains(&images::sniff(&bytes)) => bytes,
         // Pictures are fetched only when one is looked at, and kept the first time.
-        Err(_) => keep_picture(&state.news, &dir, url.as_str())
+        _ => keep_picture(&state.news, &dir, url.as_str())
             .await
             .map_err(|_| AppError::NotFound)?,
     };
@@ -1395,5 +1493,125 @@ mod tests {
         news.release(7);
         assert!(!news.running());
         assert!(news.claim(7));
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_the_own_network_is_refused() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // A small local server: the feed at 127.0.0.1 moves to an address on the own network.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut asked = [0; 1024];
+                    let _ = stream.read(&mut asked).await;
+                    let head = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.2/feed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(head.as_bytes()).await;
+                });
+            }
+        });
+        // A rule that refuses only 127.0.0.2: the feed's own address is allowed, the jump is not.
+        let news = News::new(|ip| ip != IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2))).unwrap();
+        let err = news
+            .client()
+            .get(format!("http://{at}/feed"))
+            .send()
+            .await
+            .unwrap_err();
+        assert_eq!(map_reqwest(&err).to_string(), NOT_PUBLIC);
+    }
+
+    #[test]
+    fn the_storys_page_is_not_its_comments() {
+        // Blogger lists the comments feed first, and an RSS item may put its comments before
+        // its link: neither is the story's page.
+        let atom = br#"<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Blog</title>
+  <id>urn:uuid:1</id>
+  <updated>2024-05-03T00:00:00Z</updated>
+  <entry>
+    <title>Story</title>
+    <id>e1</id>
+    <updated>2024-05-01T00:00:00Z</updated>
+    <published>2024-05-01T00:00:00Z</published>
+    <link rel="replies" href="https://example.com/story/comments" />
+    <link rel="edit" href="https://example.com/story/edit" />
+    <link rel="self" href="https://example.com/story/self" />
+    <link rel="alternate" href="https://example.com/story" />
+    <summary>Hi.</summary>
+  </entry>
+</feed>"#;
+        let url = reqwest::Url::parse("https://example.com/feed.atom").unwrap();
+        let got = gathered(atom, None, &url).unwrap();
+        assert_eq!(got.stories[0].url, "https://example.com/story");
+        let rss = br#"<?xml version="1.0"?>
+<rss version="2.0">
+  <channel>
+    <title>Blog</title>
+    <link>https://example.com/</link>
+    <item>
+      <title>Story</title>
+      <comments>https://example.com/story/comments</comments>
+      <link>https://example.com/story</link>
+      <guid>r1</guid>
+      <description>Hi.</description>
+    </item>
+  </channel>
+</rss>"#;
+        let url = reqwest::Url::parse("https://example.com/feed.rss").unwrap();
+        let got = gathered(rss, None, &url).unwrap();
+        assert_eq!(got.stories[0].url, "https://example.com/story");
+    }
+
+    #[test]
+    fn a_title_with_an_entity_is_plain_text() {
+        // A WordPress feed writes its titles as CDATA with entities the library leaves alone:
+        // the title and the feed's name take the summary's road.
+        let xml = br#"<?xml version="1.0"?>
+<rss version="2.0">
+  <channel>
+    <title><![CDATA[Kamigawa&#8217;s Feed]]></title>
+    <link>https://example.com/</link>
+    <item>
+      <title><![CDATA[Kamigawa&#8217;s best decks]]></title>
+      <link>https://example.com/kamigawa</link>
+      <guid>k1</guid>
+      <description>Decks.</description>
+    </item>
+  </channel>
+</rss>"#;
+        let url = reqwest::Url::parse("https://example.com/feed").unwrap();
+        let got = gathered(xml, None, &url).unwrap();
+        assert_eq!(got.name, "Kamigawa\u{2019}s Feed");
+        assert_eq!(got.stories[0].title, "Kamigawa\u{2019}s best decks");
+    }
+
+    #[test]
+    fn a_changed_title_does_not_make_a_second_story() {
+        // The library would fill a missing id from the link and the title together; the
+        // story's id is its link alone, so a fixed typo does not store the story twice.
+        let xml = |title: &str| {
+            format!(
+                r#"<?xml version="1.0"?>
+<rss version="2.0">
+  <channel>
+    <title>Blog</title>
+    <link>https://example.com/</link>
+    <item>
+      <title>{title}</title>
+      <link>https://example.com/story</link>
+      <description>Hi.</description>
+    </item>
+  </channel>
+</rss>"#
+            )
+        };
+        let url = reqwest::Url::parse("https://example.com/feed").unwrap();
+        let first = gathered(xml("A typo").as_bytes(), None, &url).unwrap();
+        let again = gathered(xml("The fix").as_bytes(), None, &url).unwrap();
+        assert_eq!(first.stories[0].guid, "https://example.com/story");
+        assert_eq!(first.stories[0].guid, again.stories[0].guid);
     }
 }
