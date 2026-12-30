@@ -1,24 +1,10 @@
-<p align="center">
-  <a href="https://aethertap.app">
-    <img src=".github/logo.png" width="436" alt="Aethertap">
-  </a>
-</p>
+<p align="center"><a href="https://aethertap.app"><img src=".github/readme/link-website.png" width="20%" align="top" alt="Website"></a><a href="https://aethertap.app/discord"><img src=".github/readme/link-discord.png" width="20%" align="top" alt="Discord"></a><a href="https://github.com/aethertap-app/aethertap/releases"><img src=".github/readme/link-android.png" width="20%" align="top" alt="Android app"></a><a href="LICENSE"><img src=".github/readme/link-license.png" width="20%" align="top" alt="License: AGPL-3.0"></a><a href="https://ko-fi.com/slightlyuselesscreations"><img src=".github/readme/link-ko-fi.png" width="20%" align="top" alt="Ko-fi"></a><img src=".github/readme/hero.webp" width="100%" align="top" alt="Aethertap. From deck list to print sheet. Playtest any deck before you commit to it."><a href="#install"><img src=".github/readme/install.webp" width="100%" align="top" alt="Set it up with Docker. Jump to Install."></a><img src=".github/readme/step-1.webp" width="100%" align="top" alt="1. Paste a list. Or start from a precon, or another Aethertap's share code. Or card by card using the search function."><img src=".github/readme/step-2.webp" width="100%" align="top" alt="2. Pick the art. From Scryfall or MPC Autofill, card by card."><img src=".github/readme/step-3.webp" width="100%" align="top" alt="3. Print the sheets. Your page size, bleed and cut guides, in one PDF."><img src=".github/readme/step-4.webp" width="100%" align="top" alt="4. Play the deck. Life, counters, commander damage and turns for 2 to 6 players."><img src=".github/readme/step-5.webp" width="100%" align="top" alt="5. See your game statistics. Win rate, streak, commanders, and how you went out."><img src=".github/readme/end.webp" width="100%" align="top" alt="Free and open source. Works offline, changes sync later. Safe sign-in with two factor and passkeys. Automated and encrypted backups. Print sheets are for personal playtesting only."></p>
 
-⚠️ Aethertap is ready to use. But it is by no means fully complete. Bugs and other issues come up daily that I will need to address, as are new ideas and features to implement. You can still use it, but expect rapid development. ⚠️
+> [!WARNING]
+> Aethertap is ready to use. But it is by no means fully complete. Bugs and other issues come up daily that I will need to address, as are new ideas and features to implement. You can still use it, but expect rapid development.
 
-## Aethertap (EE-ther-tap)
-
-A free and self-hosted one-stop shop for all your Magic: The Gathering needs. Build decks, prepare playtest print pages, follow the news and keep score at the table.
-
-Share it with all of your MTG friends.
-
-TL;DR: [aethertap.app](https://aethertap.app).
-
-Take a look:
-
-![Aethertap on a computer, a tablet and a phone: Home, a deck, print sheets and a live game](.github/screens.png)
-
-### What it does
+<details>
+<summary>What it does, in words</summary>
 
 - **Decks:** build them card by card, paste a list, start from a precon, or import a friend’s Aethertap share code. See the mana curve, card prices, bracket and combos.
 - **Prints:** lay a deck out on sheets with your own page size, bleed and cut guides, choose the proxy art for each card, and export a PDF from a desktop browser.
@@ -27,6 +13,8 @@ Take a look:
 - **Accounts:** add your friends, give them roles, and protect sign-in with two factor and passkeys.
 - **Backups:** automated and encrypted backups of your server.
 - **Android app:** the same Aethertap on phones and tablets. Away from your server, you can still open what the app has kept and edit your decks. Changes sync later.
+
+</details>
 
 ## Install
 
